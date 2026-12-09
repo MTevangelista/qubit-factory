@@ -11,6 +11,7 @@ export interface JobState {
   round: number;
   mr: string;
   branch: string;
+  worktree: string;
   agentCalls: number;
   lastAgent: string;
   gates: string; // primeira linha do gates.md da rodada atual ("GATES: PASS"), se existir
@@ -58,6 +59,7 @@ export function parseJobJson(id: string, raw: string): JobState | null {
     round: typeof j.round === "number" ? j.round : 0,
     mr: str(j.mr),
     branch: str(j.branch),
+    worktree: str(j.worktree),
     agentCalls: events.length,
     lastAgent: str(last?.agent),
     gates: "",

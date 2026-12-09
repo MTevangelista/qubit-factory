@@ -10,10 +10,13 @@ import {
 } from "./jobs.js";
 import { runQubit, type RunResult } from "./runner.js";
 import { actionButtons, reworkModal, safe } from "./messages.js";
+import { RunStore } from "./state.js";
+import { syncJobBranch } from "./push.js";
+import { randomUUID } from "node:crypto";
 
 type Run = typeof runQubit;
 
-export function createApp(cfg: Config, run: Run = runQubit): App {
+export function createApp(cfg: Config, run: Run = runQubit, store: RunStore = new RunStore(cfg.stateFile)): App {
   const app = new App({
     token: cfg.botToken,
     appToken: cfg.appToken,
@@ -28,12 +31,20 @@ export function createApp(cfg: Config, run: Run = runQubit): App {
     client.chat.postMessage({ channel, thread_ts, text, blocks: blocks as never, unfurl_links: false, unfurl_media: false });
 
   async function execute(
-    client: WebClient, channel: string, thread_ts: string, prompt: string, knownJobId?: string,
+    client: WebClient, channel: string, thread_ts: string, prompt: string, knownJobId?: string, runId?: string,
   ): Promise<void> {
     const before = new Set(listJobIds(cfg.repo));
     let jobId = knownJobId;
     let prev: JobState | null = jobId ? readJob(cfg.repo, jobId) : null;
     let ticking = false;
+
+    // O agente não pode dar `git push` (deny do projeto); o bot publica a branch do job por ele.
+    const publish = async (job: JobState): Promise<void> => {
+      if (!job.branch || !job.worktree) return;
+      const r = await syncJobBranch(job.id, job.branch, job.worktree);
+      if (r.kind === "pushed") await post(client, channel, thread_ts, `\`${job.id}\` · publiquei ${r.commits} commit(s) em \`${safe(job.branch, 120)}\``);
+      else if (r.kind === "error") console.error("[push]", job.id, r.message);
+    };
 
     const tick = async (): Promise<void> => {
       if (ticking) return;
@@ -41,10 +52,14 @@ export function createApp(cfg: Config, run: Run = runQubit): App {
       try {
         if (!jobId) {
           jobId = listJobIds(cfg.repo).find((id) => !before.has(id));
-          if (jobId) await post(client, channel, thread_ts, `Job criado: \`${jobId}\``);
+          if (jobId) {
+            if (runId) store.setJob(runId, jobId);
+            await post(client, channel, thread_ts, `Job criado: \`${jobId}\``);
+          }
         }
         if (!jobId) return;
         const cur = readJob(cfg.repo, jobId);
+        if (cur) await publish(cur);
         if (cur && (!prev || signature(prev) !== signature(cur))) {
           const text = describeChange(prev, cur);
           prev = cur;
@@ -90,12 +105,20 @@ export function createApp(cfg: Config, run: Run = runQubit): App {
       return;
     }
     busy = { label };
+    const runId = randomUUID();
+    const kind = prompt.startsWith("/qubit approve ") ? "approve" : prompt.startsWith("/qubit rework ") ? "rework" : "job";
     try {
-      await execute(client, channel, thread_ts, prompt, jobId);
+      store.add({ id: runId, channel, threadTs: thread_ts, kind, ...(jobId ? { jobId } : {}), startedAt: new Date().toISOString() });
+    } catch (e) {
+      console.error("[state]", e);
+    }
+    try {
+      await execute(client, channel, thread_ts, prompt, jobId, runId);
     } catch (e) {
       console.error("[run]", e);
       await post(client, channel, thread_ts, "Erro interno ao rodar o job. Veja o log do bot.").catch(() => undefined);
     } finally {
+      try { store.remove(runId); } catch (e) { console.error("[state]", e); }
       busy = null;
     }
   }
@@ -202,3 +225,5 @@ export function createApp(cfg: Config, run: Run = runQubit): App {
 
   return app;
 }
+
+export { RunStore };

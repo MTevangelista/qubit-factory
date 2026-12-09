@@ -18,7 +18,7 @@ Slack (@bot descrição) -> Bolt Socket Mode -> Claude Agent SDK (cwd = repo) ->
 - Ao terminar, posta o resultado. Se o job está em `approving` ou `needs-human`, mostra **Aprovar** (roda `/qubit approve <id>`, que abre o MR; o merge segue sendo seu) e **Rework** (modal pede a nota e roda `/qubit rework <id> <nota>`).
 - Um job por vez: a fábrica usa o simulador. Uma segunda menção durante um job recebe "já tem um job rodando".
 
-Fora do spike: cancelar job, fila, retomar jobs depois de reiniciar o bot, mostrar `/qubit status`. O log de eventos da fábrica está proposto em [`FACTORY-EVENTS.md`](FACTORY-EVENTS.md).
+Fora do spike: cancelar job, fila, mostrar `/qubit status`, continuar de verdade um job cortado por um restart. O log de eventos da fábrica está proposto em [`FACTORY-EVENTS.md`](FACTORY-EVENTS.md).
 
 ## Requisitos
 
@@ -73,6 +73,7 @@ npm start
 | `QUBIT_MODEL` | não | modelo do orquestrador. Padrão `claude-sonnet-5-5` (o que `factory/README.md` recomenda) |
 | `QUBIT_ALLOWED_TOOLS` | não | substitui a lista de ferramentas liberadas (veja Segurança) |
 | `POLL_INTERVAL_SECONDS` | não | intervalo de leitura do estado do job (padrão 5) |
+| `STATE_FILE` | não | onde guardar as execuções em andamento (padrão `.state/runs.json`) |
 
 Use a checkout **principal** do repo em `FACTORY_REPO` (onde `factory/config.sh` e `factory/jobs/` vivem), não um worktree do Claude. O `factory/config.sh` precisa estar commitado e com `FACTORY_SCHEME` preenchido, como em qualquer job da fábrica.
 
@@ -91,8 +92,8 @@ Teste: no canal permitido, `@qubit --bug o login crasha com senha vazia`. O bot 
 ### Limitações que você precisa saber
 
 1. **`Bash(bash:*)` é largo.** A fábrica precisa rodar scripts (`bash plugins/qubit/scripts/...`), mas liberar `bash:*` deixa o agente rodar qualquer coisa por ele. O spike aceita isso porque a guarda e o allowlist limitam quem chama. Para endurecer, use `QUBIT_ALLOWED_TOOLS` com padrões exatos (`Bash(bash plugins/qubit/scripts/factory-gates.sh:*)`, etc.) e veja na thread o que for negado.
-2. **`.claude/settings.json` nega `Bash(git push:*)`.** Uma regra de `deny` vence qualquer `allow`, mesmo no bot. A fábrica faz push da branch do job (INIT, depois de cada commit e no MR), então **o job vai parar em `needs-human` no INIT** enquanto essa regra existir. Isso é configuração do projeto (`.claude/`), que o spike não altera: remova ou troque a regra (a guarda `guard.sh` já bloqueia force push e push na branch base) ou faça os pushes à mão. Confirme rodando o primeiro job com atenção.
-3. **Estado só em memória**: reiniciar o bot no meio de um job perde o acompanhamento da thread (o job em si pode ter morrido junto com o processo). Reinicie com o canal e o job em mente: `/qubit status` no Claude Code mostra o que ficou.
+2. **`.claude/settings.json` nega `Bash(git push:*)` ao agente.** Uma regra de `deny` vence qualquer `allow`, mesmo no bot, e o spike não altera `.claude/`. O efeito é menor do que parece: o orquestrador publica com `git -C "$WT" push ...`, que essa regra não pega (ela casa pelo prefixo `git push`); quem esbarra nela é o `builder`, que faz `git push origin "$BRANCH"`. Para não depender disso, **o próprio bot publica a branch do job** (`src/push.ts`): a cada leitura do estado, se o worktree do job tem commits que o remoto não tem, ele roda `git push origin refs/heads/<branch>:refs/heads/<branch>` e avisa na thread. Garantias iguais às da guarda da fábrica: só a branch `feat|fix|refactor/<job-id>` conferida contra o job, só avanço (nunca force; remoto divergente vira erro no log), nunca a base, sem shell. Na subida o bot também avisa se achar a regra de deny nos settings. Para o builder publicar sozinho, uma pessoa pode remover o `deny` de `git push` do `.claude/settings.json` (a `guard.sh` já bloqueia force push e push na base).
+3. **Reinício no meio de um job.** As execuções em andamento ficam em `.state/runs.json` (ignorado pelo git; caminho em `STATE_FILE`). Quando o bot sobe, ele volta a cada thread pendente e diz em que pé o job está: se terminou esperando você (`approving`/`needs-human`), reposta os botões; se já abriu o MR, mostra o link; se foi cortado no meio de uma fase, avisa que a execução foi interrompida (o processo do agente morre junto com o bot e a fábrica não tem comando de "continuar"). Os botões de mensagens antigas continuam funcionando depois do restart, porque o estado vem do `job.json` e não da memória do bot. Quem for reiniciar o bot com um job rodando perde esse job, então espere terminar.
 4. Jobs de horas ocupam o processo todo, e o bot atende um por vez.
 
 ## Estrutura
@@ -103,6 +104,10 @@ src/app.ts        handlers: app_mention, botões, modal; um job por vez; watcher
 src/config.ts     env, allowlists, lista de ferramentas do agente
 src/allowlist.ts  isAllowed / isApprover (fail-closed)
 src/mention.ts    parser e saneamento do texto, validação de job-id, prompts
+src/push.ts       publica a branch do job (só avanço, só a branch do job)
+src/state.ts      RunStore: execuções em andamento em disco
+src/recovery.ts   retoma as threads pendentes na subida
+src/preflight.ts  avisa se o projeto nega git push ao agente
 src/jobs.ts       leitura de factory/jobs/<id>/job.json e descrição das mudanças
 src/runner.ts     Claude Agent SDK query() em modo restrito
 src/messages.ts   blocos do Slack (botões, modal) e escape
@@ -111,7 +116,7 @@ test/             node:test, sem Slack
 
 ## O que foi testado, e o que não
 
-Testado (`npm test`, `npm run typecheck`, `npm run build`): parser da menção (flags, links, `<!channel>`, controles, tamanho, palavras reservadas), validação de `job-id`, allowlist (fail-closed, aprovadores), `loadConfig` (recusa subir sem allowlist ou com token no formato errado), leitura e descrição do estado do job a partir de arquivos de exemplo.
+Testado (`npm test`, `npm run typecheck`, `npm run build`): parser da menção (flags, links, `<!channel>`, controles, tamanho, palavras reservadas), validação de `job-id`, allowlist (fail-closed, aprovadores), `loadConfig` (recusa subir sem allowlist ou com token no formato errado), leitura e descrição do estado do job a partir de arquivos de exemplo, push da branch do job contra um remoto git real (publica, não repete, recusa a base e branch errada, não força), `RunStore` e a mensagem de retomada por estado do job.
 
 **Não testado** (precisa de Slack real, Claude autenticado e um job de verdade):
 

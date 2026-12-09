@@ -9,6 +9,7 @@ export interface Config extends AllowlistConfig {
   pollMs: number;
   allowedTools: string[];
   model: string;
+  stateFile: string;
 }
 
 /** Padrão restrito: o que a fábrica precisa para rodar, sem WebFetch/WebSearch e sem bypass. */
@@ -52,6 +53,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pollMs: Math.max(2, Number.isFinite(poll) ? poll : 5) * 1000,
     allowedTools: extra.length ? extra : DEFAULT_ALLOWED_TOOLS,
     // O orquestrador roda no modelo da sessão; a fábrica recomenda Sonnet 5.5 (os subagentes têm modelo fixo).
+    stateFile: resolve(env.STATE_FILE?.trim() || fileURLToPath(new URL("../.state/runs.json", import.meta.url))),
     model: env.QUBIT_MODEL?.trim() || "claude-sonnet-5-5",
   };
 }
