@@ -6,15 +6,15 @@ import { listJobIds, readJob, statusLabel, type JobState } from "../../factory-c
 import {
   buildApprovePrompt, buildJobPrompt, buildReworkPrompt, isValidJobId, parseMention, parseNote,
 } from "../../factory-core/src/mention.js";
-import type { Agilista } from "./agilista/agilista.js";
+import type { Agilista, AgentCtx } from "./agilista/agilista.js";
 import type { Initiatives } from "./agilista/initiatives.js";
 import { UserError } from "./errors.js";
 import { availableActions, type Actions, type TaskActivity } from "./actions.js";
+import type { ExclusiveGroups } from "./exclusive.js";
 import { RunQueue } from "./queue.js";
 import { isTerminal, type ActivityEvent, type AgentRunner } from "./runner.js";
 import { buildTimeline, type Timeline } from "./timeline.js";
 
-export const ROLE = "dev-ios";
 const MAX_MESSAGES = 1000;
 const MAX_EVENTS = 500;
 
@@ -34,7 +34,7 @@ export interface RunRecord {
 export interface ChatMessage {
   n: number;
   at: string;
-  from: "pessoa" | "agente" | "agilista";
+  from: "pessoa" | "agente" | "agilista" | "coordenador";
   /** `jira` e `warning` são do agilista: ação no card e aviso de falha. */
   kind: "text" | "tool" | "status" | "result" | "error" | "jira" | "warning";
   text: string;
@@ -50,7 +50,11 @@ export interface Task {
   messages: ChatMessage[];
   /** Eventos do events.jsonl lidos até agora (o log é a fonte; isto é o cache para a linha do tempo). */
   events: FactoryEvent[];
+  /** Tarefa que veio de um plano do coordenador (fase 4). */
+  origin?: TaskOrigin;
 }
+
+export interface TaskOrigin { missionId: string; planId: string; taskId: string }
 
 export { UserError };
 
@@ -62,6 +66,9 @@ export interface TaskSummary {
   section: "running" | "queued" | "done";
   /** Posição na fila (1 = próxima) quando `queued`. */
   position?: number;
+  /** Na vez da fila, mas esperando o grupo exclusivo ficar livre. */
+  waitingGroup?: boolean;
+  origin?: TaskOrigin;
   outcome?: RunStatus;
   jobStatus?: string;
 }
@@ -89,8 +96,15 @@ export interface PainelOptions {
   mergePollMs?: number;
   /** Criação de cards pelo agilista (fase 3). */
   initiatives?: Initiatives;
-  /** Id do agente que a fila do painel atende (hoje só o Dev iOS). */
+  /** Id do agente que este painel atende (padrão: `devIos`, o agente das fases 1 a 3). */
   agentId?: string;
+  /** Grupo exclusivo do agente e o controle compartilhado entre os painéis (fase 4). Sem os dois, não há espera por grupo. */
+  exclusiveGroup?: string;
+  groups?: ExclusiveGroups;
+  /** Tarefas iniciais (o time carrega o estado; sem isso, o painel lê o `stateFile`). */
+  initialTasks?: Task[];
+  /** Avisa que algo mudou e vale salvar (o time salva o estado de todos os agentes num arquivo só). */
+  onPersist?: () => void;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -101,33 +115,64 @@ export class Painel {
   private readonly queue: RunQueue<{ id: string; taskId: string }>;
   private readonly listeners = new Set<(taskId: string | null) => void>();
   private readonly active = new Map<string, { runnerId: string }>(); // runId -> runner
+  private waiting: { runId: string; taskId: string } | null = null; // na vez da fila, esperando o grupo exclusivo
+  private readonly agentCtx: AgentCtx;
   private saveTimer: NodeJS.Timeout | null = null;
   private mergeTimer: NodeJS.Timeout | null = null;
   private readonly pollMs: number;
 
   constructor(private readonly o: PainelOptions) {
     this.pollMs = o.pollMs ?? 1500;
-    this.queue = new RunQueue((item) => void this.execute(item.taskId, item.id));
+    this.queue = new RunQueue((item) => this.begin(item));
     this.load();
     const ini = o.initiatives;
     if (ini) {
       ini.onChange = () => this.emit(null);
       ini.enqueueTask = (agentId, text) => {
-        if (agentId !== (o.agentId ?? "devIos")) throw new UserError("Este agente não tem fila no painel.");
+        if (agentId !== this.agentId) throw new UserError("Este agente não tem fila no painel.");
         return this.createTask(text, true).id;
       };
     }
-    const ag = o.agilista;
-    if (ag) {
-      ag.onLine = (jobId, line) => {
+    this.agentCtx = {
+      ns: this.agentId === "devIos" ? "" : `${this.agentId}:`, // devIos mantém as chaves de antes da fase 4
+      readJob: (id) => readJob(o.repo, id),
+      onLine: (jobId, line) => {
         const task = [...this.tasks.values()].find((t) => t.jobId === jobId);
         if (!task) return;
         this.say(task, "agilista", line.level === "warning" ? "warning" : "jira", line.text);
         this.emit(task.id);
-      };
+      },
+    };
+    const ag = o.agilista;
+    if (ag) {
       this.mergeTimer = setInterval(() => void this.checkMerges(), o.mergePollMs ?? 60_000);
       this.mergeTimer.unref();
     }
+  }
+
+  get agentId(): string { return this.o.agentId ?? "devIos"; }
+  get repo(): string { return this.o.repo; }
+  get exclusiveGroup(): string | undefined { return this.o.exclusiveGroup && this.o.groups ? this.o.exclusiveGroup : undefined; }
+
+  /** Quem está na vez da fila mas espera o grupo exclusivo (e quem está com a vaga). */
+  waitingForGroup(): { group: string; holder: string | null } | null {
+    const g = this.exclusiveGroup;
+    return this.waiting && g ? { group: g, holder: this.o.groups!.holder(g) } : null;
+  }
+
+  /** Tarefas do agente (cópia rasa), para o time. */
+  allTasks(): Task[] { return [...this.tasks.values()]; }
+  taskById(id: string): Task | undefined { return this.tasks.get(id); }
+
+  /** Estado de uma tarefa para o coordenador: fila/execução e o job.json do repositório do agente. */
+  taskStatus(taskId: string): { activity: TaskActivity; last: RunStatus | null; job: JobState | null; waitingGroup: boolean } | null {
+    const t = this.tasks.get(taskId);
+    if (!t) return null;
+    return {
+      activity: this.activityOf(t), last: t.runs[t.runs.length - 1]?.status ?? null,
+      job: t.jobId ? readJob(this.o.repo, t.jobId) : null,
+      waitingGroup: this.waiting?.taskId === taskId,
+    };
   }
 
   // ---------- agilista ----------
@@ -143,6 +188,10 @@ export class Painel {
     return this.o.initiatives;
   }
 
+  /** Referências para o time (fase 4): o agilista e a criação de cards, se configurados. */
+  get agilistaRef(): Agilista | undefined { return this.o.agilista; }
+  get initiativesRef(): Initiatives | undefined { return this.o.initiatives; }
+
   initiativesList(): ReturnType<Initiatives["list"]> { return this.o.initiatives?.list() ?? []; }
 
   setAgilistaEnabled(v: boolean): void {
@@ -156,7 +205,7 @@ export class Painel {
     const a = this.o.agilista;
     if (!a || !a.isEnabled) return;
     for (const t of [...this.tasks.values()]) {
-      if (t.jobId) await a.checkMerge(t.jobId);
+      if (t.jobId) await a.checkMerge(t.jobId, this.agentCtx);
     }
   }
 
@@ -188,18 +237,21 @@ export class Painel {
         ...(position ? { position } : {}),
         ...(section === "done" && last ? { outcome: last.status } : {}),
         ...(job?.status ? { jobStatus: job.status } : {}),
+        ...(t.origin ? { origin: t.origin } : {}),
       };
     };
     const byRun = (runId: string) => [...this.tasks.values()].find((t) => t.runs.some((r) => r.id === runId));
     const running: TaskSummary[] = [];
-    const cur = this.queue.running;
-    const curTask = cur && byRun(cur.id);
-    if (curTask) running.push(summary(curTask, "running"));
     const queued: TaskSummary[] = [];
-    this.queue.pending.forEach((p, i) => {
-      const t = byRun(p.id);
-      if (t) queued.push(summary(t, "queued", i + 1));
-    });
+    // A vez da fila pode estar esperando o grupo exclusivo: nesse caso a tarefa ainda está "na fila".
+    const order = [...(this.queue.running ? [this.queue.running] : []), ...this.queue.pending];
+    for (const item of order) {
+      const t = byRun(item.id);
+      if (!t) continue;
+      const run = t.runs.find((r) => r.id === item.id);
+      if (run?.status === "running") running.push(summary(t, "running"));
+      else queued.push({ ...summary(t, "queued", queued.length + 1), ...(this.waiting?.runId === item.id ? { waitingGroup: true } : {}) });
+    }
     const busy = new Set([...running, ...queued].map((s) => s.id));
     const done = [...this.tasks.values()]
       .filter((t) => !busy.has(t.id))
@@ -224,13 +276,14 @@ export class Painel {
 
   // ---------- comandos ----------
 
-  createTask(description: string, fromCard = false): Task {
+  createTask(description: string, fromCard = false, origin?: TaskOrigin): Task {
     const p = parseMention(description);
     if (p.kind === "empty") throw new UserError("Descreva a tarefa.");
     if (p.kind === "invalid") throw new UserError(p.reason);
-    const task: Task = { id: randomUUID(), title: p.description, createdAt: nowIso(), runs: [], messages: [], events: [] };
+    const task: Task = { id: randomUUID(), title: p.description, createdAt: nowIso(), runs: [], messages: [], events: [], ...(origin ? { origin } : {}) };
     this.tasks.set(task.id, task);
     this.say(task, "pessoa", "text", p.description);
+    if (origin) this.say(task, "agente", "status", "Tarefa do plano do coordenador.");
     if (fromCard) this.say(task, "agilista", "jira", "Tarefa vinda de um card criado pelo agilista: a chave vai no `/qubit`, e a fase 2 move o card sozinha.");
     this.enqueueRun(task, "job", buildJobPrompt(p.description));
     return task;
@@ -259,6 +312,14 @@ export class Painel {
           run.status = "stopped";
           run.endedAt = nowIso();
           this.say(task, "agente", "status", "Tirada da fila.");
+        } else if (this.waiting?.runId === run.id) {
+          // Na vez da fila, mas esperando o grupo exclusivo: desiste do pedido e libera a vez.
+          this.waiting = null;
+          if (this.exclusiveGroup) this.o.groups!.release(this.exclusiveGroup, this.agentId);
+          run.status = "stopped";
+          run.endedAt = nowIso();
+          this.say(task, "agente", "status", "Tirada da fila.");
+          this.queue.finish(run.id);
         }
       } else if (run.status === "running") {
         const a = this.active.get(run.id);
@@ -307,8 +368,24 @@ export class Painel {
     const run: RunRecord = { id: randomUUID(), kind, prompt, status: "queued", queuedAt: nowIso() };
     task.runs.push(run);
     const pos = this.queue.enqueue({ id: run.id, taskId: task.id });
-    if (pos > 0) this.say(task, "agente", "status", `Na fila (posição ${pos}): um job por vez, o simulador é compartilhado.`);
+    if (pos > 0) this.say(task, "agente", "status", `Na fila (posição ${pos}): um job por vez neste agente.`);
     this.emit(task.id);
+  }
+
+  /** Vez do item na fila do agente: se há grupo exclusivo, espera a vaga do grupo antes de rodar. */
+  private begin(item: { id: string; taskId: string }): void {
+    const group = this.exclusiveGroup;
+    if (!group) { void this.execute(item.taskId, item.id); return; }
+    this.waiting = { runId: item.id, taskId: item.taskId };
+    const granted = this.o.groups!.acquire(group, this.agentId, () => {
+      this.waiting = null;
+      void this.execute(item.taskId, item.id);
+    });
+    if (!granted) {
+      const task = this.tasks.get(item.taskId);
+      if (task) this.say(task, "agente", "status", `Esperando o grupo exclusivo "${group}": ${this.o.groups!.holder(group) ?? "outro agente"} está rodando.`);
+      this.emit(item.taskId);
+    }
   }
 
   /** Roda um item da fila (chamado pela fila quando a vaga abre). Nunca lança. */
@@ -334,7 +411,7 @@ export class Painel {
           offset = r.offset;
           if (r.events.length) {
             task.events.push(...r.events);
-            for (const ev of r.events) void this.o.agilista?.onEvent(ev);
+            for (const ev of r.events) void this.o.agilista?.onEvent(ev, this.agentCtx);
             if (task.events.length > MAX_EVENTS) task.events.splice(0, task.events.length - MAX_EVENTS);
           }
         }
@@ -350,7 +427,7 @@ export class Painel {
     timer.unref();
     let outcome: RunStatus = "failed";
     try {
-      const runnerId = this.o.runner.start(ROLE, run.prompt, this.o.repo, this.o.model);
+      const runnerId = this.o.runner.start(`dev-${this.agentId}`, run.prompt, this.o.repo, this.o.model);
       this.active.set(run.id, { runnerId });
       let ended = false;
       for await (const ev of this.o.runner.events(runnerId)) {
@@ -371,6 +448,7 @@ export class Painel {
       run.status = outcome;
       run.endedAt = nowIso();
       this.emit(taskId);
+      if (this.exclusiveGroup) this.o.groups!.release(this.exclusiveGroup, this.agentId); // antes de pedir a próxima vez: vai para o fim da fila do grupo
       this.queue.finish(run.id);
     }
   }
@@ -388,10 +466,14 @@ export class Painel {
   // ---------- persistência ----------
 
   private load(): void {
-    if (!this.o.stateFile) return;
-    let parsed: unknown;
-    try { parsed = JSON.parse(readFileSync(this.o.stateFile, "utf8")); } catch { return; }
-    const list = (parsed as { tasks?: unknown } | null)?.tasks;
+    let list: unknown;
+    if (this.o.initialTasks) list = this.o.initialTasks;
+    else {
+      if (!this.o.stateFile) return;
+      let parsed: unknown;
+      try { parsed = JSON.parse(readFileSync(this.o.stateFile, "utf8")); } catch { return; }
+      list = (parsed as { tasks?: unknown } | null)?.tasks;
+    }
     if (!Array.isArray(list)) return;
     for (const raw of list) {
       const t = raw as Task;
@@ -412,6 +494,7 @@ export class Painel {
   }
 
   private scheduleSave(): void {
+    this.o.onPersist?.();
     if (!this.o.stateFile || this.saveTimer) return;
     this.saveTimer = setTimeout(() => { this.saveTimer = null; this.save(); }, 500);
     this.saveTimer.unref();

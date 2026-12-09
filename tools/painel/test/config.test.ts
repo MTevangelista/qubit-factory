@@ -8,25 +8,57 @@ test("config mínima: repo obrigatório e existente, defaults para o resto", () 
   const c = parseConfig({ agents: { devIos: { repo } } }, { baseDir: "/base" });
   assert.equal(c.port, 4777);
   assert.equal(c.stateFile, "/base/.state/painel.json");
-  assert.equal(c.devIos.repo, repo);
-  assert.equal(c.devIos.model, "claude-sonnet-5-5");
+  assert.equal(c.devs[0]!.repo, repo);
+  assert.equal(c.devs[0]!.model, "claude-sonnet-5-5");
+});
+
+test("formato antigo (agents.devIos) é migrado na leitura para um agente `devIos`", () => {
+  const repo = tmpRepo();
+  const c = parseConfig({ agents: { devIos: { repo, model: "m1", pluginDirs: ["/p"], extraTools: ["t"] } } });
+  assert.deepEqual(c.devs, [{ id: "devIos", name: "Dev iOS", repo, model: "m1", pluginDirs: ["/p"], extraTools: ["t"] }]);
+  assert.equal(c.coordinator.model, "claude-haiku-5-5");
+});
+
+test("formato novo: lista de agentes com nome, grupo exclusivo e defaults", () => {
+  const a = tmpRepo(), b = tmpRepo();
+  const c = parseConfig({ agents: { devs: [
+    { id: "ios", name: "Dev iOS", repo: a, exclusiveGroup: "ios-simulator" },
+    { id: "backend", repo: b, model: "m2" },
+  ], coordinator: { model: "barato" } } });
+  assert.deepEqual(c.devs.map((d) => [d.id, d.name, d.exclusiveGroup, d.model]), [["ios", "Dev iOS", "ios-simulator", "claude-sonnet-5-5"], ["backend", "backend", undefined, "m2"]]);
+  assert.equal(c.coordinator.model, "barato");
+});
+
+test("agentes: id repetido, os dois formatos juntos e campos inválidos são recusados", () => {
+  const repo = tmpRepo();
+  const bad = (devs: unknown, re: RegExp) => assert.throws(() => parseConfig({ agents: { devs } }), re);
+  bad([{ id: "a", repo }, { id: "a", repo }], /repetido/);
+  bad([{ id: "a b", repo }], /id inválido/);
+  bad([{ id: "a", repo: "relativo" }], /absoluto/);
+  bad([{ id: "a", repo, exclusiveGroup: "x y" }], /exclusiveGroup/);
+  bad([{ id: "a" }], /repo é obrigatório/);
+  bad("x", /lista/);
+  assert.throws(() => parseConfig({ agents: { devs: [{ id: "a", repo }], devIos: { repo } } }), /não os dois/);
+});
+
+test("repositório inexistente não derruba a config: o agente é desabilitado na inicialização (agents.test.ts)", () => {
+  assert.doesNotThrow(() => parseConfig({ agents: { devIos: { repo: "/nao/existe/mesmo" } } }));
 });
 
 test("config inválida é recusada com mensagem clara", () => {
   assert.throws(() => parseConfig({}), /repo é obrigatório/);
   assert.throws(() => parseConfig({ agents: { devIos: { repo: "relativo" } } }), /absoluto/);
-  assert.throws(() => parseConfig({ agents: { devIos: { repo: "/nao/existe/mesmo" } } }), /não existe/);
   assert.throws(() => parseConfig({ port: 70000, agents: { devIos: { repo: tmpRepo() } } }), /port/);
   assert.throws(() => parseConfig({ agents: { devIos: { repo: tmpRepo(), pluginDirs: "x" } } }), /pluginDirs/);
   assert.throws(() => parseConfig("texto"), /objeto/);
 });
 
 test("replay dispensa o repositório real", () => {
-  assert.equal(parseConfig({}, { needRepo: false }).devIos.repo, "");
+  assert.equal(parseConfig({}, { needRepo: false }).devs.length, 0);
 });
 
 test("policyFor usa a mesma regra de worktrees da fábrica (<repo>-factory)", () => {
-  const p = policyFor({ repo: "/x/app", model: "m", pluginDirs: ["/p"], extraTools: ["t"] })("/x/app");
+  const p = policyFor({ pluginDirs: ["/p"], extraTools: ["t"] })("/x/app");
   assert.deepEqual(p, { repo: "/x/app", worktreeRoot: "/x/app-factory", pluginDirs: ["/p"], extraTools: ["t"] });
 });
 

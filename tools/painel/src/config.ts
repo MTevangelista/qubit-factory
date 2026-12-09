@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
@@ -6,11 +6,22 @@ import { parseBoards, type Boards } from "./agilista/boards.js";
 import { PROJECT_KEY, type ApprovedTarget } from "./agilista/proposal.js";
 import type { PolicyContext } from "../../factory-core/src/policy.js";
 
-export interface DevIosConfig {
+/** Um agente Dev: um repositório com a fábrica instalada. O perfil de stack vem do factory/config.sh dele. */
+export interface DevAgentConfig {
+  id: string;
+  /** Nome mostrado na interface. */
+  name: string;
   repo: string;
   model: string;
   pluginDirs: string[];
   extraTools: string[];
+  /** Agentes com o mesmo grupo nunca rodam juntos (ex.: `ios-simulator`). */
+  exclusiveGroup?: string;
+}
+
+export interface CoordinatorConfig {
+  /** Modelo barato que redige o plano de distribuição (sem ferramentas). */
+  model: string;
 }
 
 export interface AgilistaConfig {
@@ -36,7 +47,10 @@ export interface CreationConfig extends ApprovedTarget {
 export interface PainelConfig {
   port: number;
   stateFile: string;
-  devIos: DevIosConfig;
+  /** Agentes Dev, na ordem do config. Vazio só no replay. */
+  devs: DevAgentConfig[];
+  /** Redator do plano de distribuição (fase 4). */
+  coordinator: CoordinatorConfig;
   /** Ausente = sem agilista (sem chave na interface). */
   agilista?: AgilistaConfig;
 }
@@ -63,33 +77,78 @@ export function parseConfig(raw: unknown, opts: { baseDir?: string; needRepo?: b
   const stateFile = c.stateFile === undefined ? ".state/painel.json" : c.stateFile;
   if (typeof stateFile !== "string" || !stateFile) throw new Error("stateFile deve ser um caminho");
   const agents = (c.agents ?? {}) as Record<string, unknown>;
-  const d = agents.devIos as Record<string, unknown> | undefined;
+  if (typeof agents !== "object" || agents === null || Array.isArray(agents)) throw new Error("agents deve ser um objeto");
   const needRepo = opts.needRepo ?? true;
-  if (needRepo && (typeof d !== "object" || d === null || typeof d.repo !== "string" || !d.repo.trim())) {
-    throw new Error("agents.devIos.repo é obrigatório (caminho absoluto do repositório iOS)");
-  }
-  const repoRaw = typeof d?.repo === "string" ? d.repo.trim() : "";
-  if (repoRaw && !isAbsolute(repoRaw)) throw new Error("agents.devIos.repo deve ser um caminho absoluto");
-  const repo = repoRaw ? resolve(repoRaw) : "";
-  if (needRepo && !(existsSync(repo) && statSync(repo).isDirectory())) throw new Error(`agents.devIos.repo não existe: ${repo}`);
-  const model = typeof d?.model === "string" && d.model.trim() ? d.model.trim() : DEFAULT_MODEL;
+  const devs = parseDevs(agents, needRepo);
   const agilista = parseAgilista(agents.agilista);
   return {
     port,
     stateFile: resolve(baseDir, stateFile),
     ...(agilista ? { agilista } : {}),
-    devIos: {
-      repo, model,
-      pluginDirs: strList(d?.pluginDirs, "agents.devIos.pluginDirs").map((p) => resolve(p)),
-      extraTools: strList(d?.extraTools, "agents.devIos.extraTools"),
-    },
+    devs,
+    coordinator: parseCoordinator(agents.coordinator),
   };
+}
+
+const AGENT_ID = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const GROUP_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
+
+/**
+ * Lê a lista de agentes Dev. Formatos aceitos:
+ * - novo: `agents.devs: [{ id, name, repo, model, pluginDirs, extraTools, exclusiveGroup }]`;
+ * - antigo (fases 1 a 3): `agents.devIos: { repo, model, ... }`, migrado aqui para um agente de id `devIos`.
+ * Existência do repositório e da fábrica NÃO é checada aqui: um agente inválido sobe desabilitado (ver agents.ts).
+ */
+function parseDevs(agents: Record<string, unknown>, needRepo: boolean): DevAgentConfig[] {
+  if (agents.devs !== undefined && agents.devIos !== undefined) throw new Error("use agents.devs OU agents.devIos (formato antigo), não os dois");
+  let list: unknown[];
+  let legacy = false;
+  if (agents.devs !== undefined) {
+    if (!Array.isArray(agents.devs)) throw new Error("agents.devs deve ser uma lista de agentes");
+    list = agents.devs;
+  } else if (agents.devIos !== undefined) {
+    list = [{ id: "devIos", name: "Dev iOS", ...(agents.devIos as object) }];
+    legacy = true;
+  } else {
+    list = [];
+  }
+  if (needRepo && !list.length) throw new Error("agents.devs precisa de pelo menos um agente; o repo é obrigatório em cada um (ou use agents.devIos.repo, formato antigo)");
+  const seen = new Set<string>();
+  return list.map((raw, i) => {
+    const where = legacy ? "agents.devIos" : `agents.devs[${i}]`;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${where} deve ser um objeto`);
+    const d = raw as Record<string, unknown>;
+    if (typeof d.id !== "string" || !AGENT_ID.test(d.id)) throw new Error(`${where}.id inválido (letras, números, - e _; até 32)`);
+    if (seen.has(d.id)) throw new Error(`${where}.id repetido: ${d.id}`);
+    seen.add(d.id);
+    if (typeof d.repo !== "string" || !d.repo.trim()) throw new Error(legacy ? "agents.devIos.repo é obrigatório (caminho absoluto do repositório iOS)" : `${where}.repo é obrigatório (caminho absoluto)`);
+    if (!isAbsolute(d.repo.trim())) throw new Error(`${where}.repo deve ser um caminho absoluto`);
+    const name = d.name === undefined ? d.id : d.name;
+    if (typeof name !== "string" || !name.trim() || name.length > 40) throw new Error(`${where}.name deve ser um texto de até 40 caracteres`);
+    if (d.model !== undefined && (typeof d.model !== "string" || !d.model.trim())) throw new Error(`${where}.model deve ser um texto`);
+    if (d.exclusiveGroup !== undefined && (typeof d.exclusiveGroup !== "string" || !GROUP_ID.test(d.exclusiveGroup))) throw new Error(`${where}.exclusiveGroup inválido`);
+    return {
+      id: d.id, name: name.trim(), repo: resolve(d.repo.trim()),
+      model: typeof d.model === "string" ? d.model.trim() : DEFAULT_MODEL,
+      pluginDirs: strList(d.pluginDirs, `${where}.pluginDirs`).map((p) => resolve(p)),
+      extraTools: strList(d.extraTools, `${where}.extraTools`),
+      ...(typeof d.exclusiveGroup === "string" ? { exclusiveGroup: d.exclusiveGroup } : {}),
+    };
+  });
+}
+
+function parseCoordinator(raw: unknown): CoordinatorConfig {
+  if (raw === undefined) return { model: DEFAULT_AGILISTA_MODEL };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("agents.coordinator deve ser um objeto");
+  const m = (raw as Record<string, unknown>).model;
+  if (m !== undefined && (typeof m !== "string" || !m.trim())) throw new Error("agents.coordinator.model deve ser um texto");
+  return { model: typeof m === "string" ? m.trim() : DEFAULT_AGILISTA_MODEL };
 }
 
 export function loadConfig(path = process.env.PAINEL_CONFIG?.trim() || DEFAULT_CONFIG_PATH, needRepo = true): PainelConfig {
   if (!existsSync(path)) {
     if (!needRepo) return parseConfig({}, { needRepo: false });
-    throw new Error(`Config não encontrada: ${path}\nCopie painel.config.example.json para painel.config.json e ajuste agents.devIos.repo.`);
+    throw new Error(`Config não encontrada: ${path}\nCopie painel.config.example.json para painel.config.json e ajuste agents.devs[].repo.`);
   }
   let raw: unknown;
   try {
@@ -101,7 +160,7 @@ export function loadConfig(path = process.env.PAINEL_CONFIG?.trim() || DEFAULT_C
 }
 
 /** Mesma regra de `factory-gates.sh info` (worktrees: `<repo>-factory`) e do slack-bot. */
-export function policyFor(cfg: DevIosConfig): (cwd: string) => PolicyContext {
+export function policyFor(cfg: Pick<DevAgentConfig, "pluginDirs" | "extraTools">): (cwd: string) => PolicyContext {
   return (cwd) => ({
     repo: cwd,
     worktreeRoot: join(dirname(cwd), `${basename(cwd)}-factory`),

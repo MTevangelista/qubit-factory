@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { ROOT } from "./config.js";
-import { UserError, type Painel } from "./service.js";
+import { Painel, UserError } from "./service.js";
+import { Team } from "./team.js";
 
 const PUBLIC = join(ROOT, "public");
 const STATIC: Record<string, [file: string, type: string]> = {
@@ -25,7 +26,12 @@ export interface ServerOptions {
  * Servidor local. Só escuta em 127.0.0.1. Como qualquer página aberta no navegador pode tentar falar com
  * localhost, os POSTs exigem Host local, Origin igual ao Host (quando há) e JSON (que força preflight de CORS).
  */
-export function createPainelServer(painel: Painel, opts: ServerOptions): Server {
+export function createPainelServer(target: Painel | Team, opts: ServerOptions): Server {
+  const team = target instanceof Team ? target : Team.single(target, { name: opts.agentName ?? "Dev iOS" });
+  const needIni = () => {
+    if (!team.initiatives) throw new UserError("A criação de cards não está configurada (agents.agilista.creation).");
+    return team.initiatives;
+  };
   const hostOk = (h: string | undefined) => h === `127.0.0.1:${opts.port}` || h === `localhost:${opts.port}`;
 
   const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -71,17 +77,35 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
         res.end(readFileSync(join(PUBLIC, st[0])));
         return;
       }
-      if (path === "/api/state") { send(res, 200, { agent: { name: opts.agentName ?? "Dev iOS", replay: !!opts.replay }, agilista: painel.agilistaInfo(), ...painel.list(), initiatives: painel.initiativesList() }); return; }
+      if (path === "/api/state") {
+        const agents = team.agents();
+        const wanted = url.searchParams.get("agent") ?? "";
+        const cur = agents.find((a) => a.id === wanted) ?? agents.find((a) => a.id === team.defaultAgentId);
+        send(res, 200, {
+          agent: { id: cur?.id ?? "", name: cur?.name ?? opts.agentName ?? "Dev iOS", replay: !!opts.replay },
+          agents, agilista: team.agilistaInfo(), ...team.list(cur?.id ?? ""),
+          initiatives: team.initiatives?.list() ?? [], missions: team.coordinator?.list() ?? [],
+        });
+        return;
+      }
+      if (path === "/api/board") { send(res, 200, team.board()); return; }
       const g = /^\/api\/groups\/([^/]+)$/.exec(path);
       if (g) {
-        const d = TASK_ID.test(g[1]!) ? painel.initiatives.detail(g[1]!) : null;
+        const d = TASK_ID.test(g[1]!) ? needIni().detail(g[1]!) : null;
         if (!d) { send(res, 404, { error: "Grupo não encontrado." }); return; }
+        send(res, 200, d);
+        return;
+      }
+      const mi = /^\/api\/missions\/([^/]+)$/.exec(path);
+      if (mi) {
+        const d = TASK_ID.test(mi[1]!) ? team.needCoordinator().detail(mi[1]!) : null;
+        if (!d) { send(res, 404, { error: "Iniciativa não encontrada." }); return; }
         send(res, 200, d);
         return;
       }
       const m = /^\/api\/tasks\/([^/]+)$/.exec(path);
       if (m) {
-        const d = TASK_ID.test(m[1]!) ? painel.detail(m[1]!) : null;
+        const d = TASK_ID.test(m[1]!) ? team.detail(m[1]!) : null;
         if (!d) { send(res, 404, { error: "Tarefa não encontrada." }); return; }
         send(res, 200, d);
         return;
@@ -97,25 +121,25 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
       if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) { send(res, 415, { error: "Use application/json." }); return; }
       const body = await readJson(req);
       if (path === "/api/tasks") {
-        const task = painel.createTask(typeof body.description === "string" ? body.description : "");
+        const task = team.createTask(typeof body.agentId === "string" ? body.agentId : "", typeof body.description === "string" ? body.description : "");
         send(res, 201, { id: task.id });
         return;
       }
       if (path === "/api/agilista") {
         if (typeof body.enabled !== "boolean") throw new UserError("Informe enabled: true ou false.");
-        painel.setAgilistaEnabled(body.enabled);
-        send(res, 200, painel.agilistaInfo());
+        team.setAgilistaEnabled(body.enabled);
+        send(res, 200, team.agilistaInfo());
         return;
       }
       if (path === "/api/groups") {
-        const g = painel.initiatives.create(typeof body.description === "string" ? body.description : "");
+        const g = needIni().create(typeof body.description === "string" ? body.description : "");
         send(res, 201, { id: g.id });
         return;
       }
       const gp = /^\/api\/groups\/([^/]+)\/proposals\/([^/]+)\/(edit|approve|another|discard|retry|queue)$/.exec(path);
       if (gp && TASK_ID.test(gp[1]!) && PROPOSAL_ID.test(gp[2]!)) {
         const [, gid, pid, what] = gp as unknown as [string, string, string, string];
-        const ini = painel.initiatives;
+        const ini = needIni();
         if (what === "edit") { send(res, 200, ini.edit(gid, pid, body.content)); return; }
         if (what === "approve") ini.approve(gid, pid, body.content);
         else if (what === "another") ini.requestAnother(gid, pid, typeof body.note === "string" ? body.note : "", body.content);
@@ -125,12 +149,40 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
         send(res, 200, { ok: true });
         return;
       }
+      if (path === "/api/missions") {
+        const gid = typeof body.groupId === "string" ? body.groupId : "";
+        const pid = typeof body.proposalId === "string" ? body.proposalId : "";
+        if (gid && (!TASK_ID.test(gid) || !PROPOSAL_ID.test(pid))) throw new UserError("Proposta inválida.");
+        let description = typeof body.description === "string" ? body.description : "";
+        if (gid && !description.trim()) description = needIni().detail(gid)?.initiative ?? "";
+        const mission = team.createMission(description, gid ? { groupId: gid, proposalId: pid } : undefined);
+        send(res, 201, { id: mission.id });
+        return;
+      }
+      const mp = /^\/api\/missions\/([^/]+)\/plans\/([^/]+)\/(edit|approve|another|discard)$/.exec(path);
+      if (mp && TASK_ID.test(mp[1]!) && PROPOSAL_ID.test(mp[2]!)) {
+        const [, mid, pid, what] = mp as unknown as [string, string, string, string];
+        const co = team.needCoordinator();
+        if (what === "edit") { send(res, 200, co.edit(mid, pid, body.content)); return; }
+        if (what === "approve") co.approve(mid, pid, body.content);
+        else if (what === "another") co.requestAnother(mid, pid, typeof body.note === "string" ? body.note : "", body.content);
+        else co.discard(mid, pid);
+        send(res, 200, { ok: true });
+        return;
+      }
+      const mt = /^\/api\/missions\/([^/]+)\/plans\/([^/]+)\/tasks\/(t\d{1,2})\/(release|cancel)$/.exec(path);
+      if (mt && TASK_ID.test(mt[1]!) && PROPOSAL_ID.test(mt[2]!)) {
+        const co = team.needCoordinator();
+        if (mt[4] === "release") co.release(mt[1]!, mt[2]!, mt[3]!); else co.cancel(mt[1]!, mt[2]!, mt[3]!);
+        send(res, 200, { ok: true });
+        return;
+      }
       const m = /^\/api\/tasks\/([^/]+)\/(stop|approve|rework)$/.exec(path);
       if (m && TASK_ID.test(m[1]!)) {
         const id = m[1]!;
-        if (m[2] === "stop") painel.stop(id);
-        else if (m[2] === "approve") painel.approve(id);
-        else painel.rework(id, typeof body.note === "string" ? body.note : "");
+        if (m[2] === "stop") team.stop(id);
+        else if (m[2] === "approve") team.approve(id);
+        else team.rework(id, typeof body.note === "string" ? body.note : "");
         send(res, 200, { ok: true });
         return;
       }
@@ -144,7 +196,7 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
     res.write("retry: 2000\n\n");
     let dirty = new Set<string | null>();
     let timer: NodeJS.Timeout | null = null;
-    const off = painel.subscribe((taskId) => {
+    const off = team.subscribe((taskId) => {
       dirty.add(taskId);
       if (timer) return;
       timer = setTimeout(() => {
