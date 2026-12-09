@@ -6,18 +6,26 @@ import type { Decision } from "../../../factory-core/src/policy.js";
 import { ClaudeCodeRunner, type QueryFn } from "../claude-code-runner.js";
 import type { AgentRunner } from "../runner.js";
 import { ISSUE_KEY } from "./decide.js";
-import type { JiraClient, JiraTransition } from "./jira-client.js";
+import { PROJECT_KEY } from "./proposal.js";
+import type { CreateIssueInput, JiraClient, JiraIssueSummary, JiraIssueType, JiraTransition } from "./jira-client.js";
 
 /** As únicas ferramentas que o agilista usa (nome base; o prefixo `mcp__<servidor>__` depende da instalação). */
-export const JIRA_TOOLS = ["getJiraIssue", "getTransitionsForJiraIssue", "transitionJiraIssue", "addCommentToJiraIssue", "getAccessibleAtlassianResources"] as const;
+export const JIRA_TOOLS = [
+  "getJiraIssue", "getTransitionsForJiraIssue", "transitionJiraIssue", "addCommentToJiraIssue", "getAccessibleAtlassianResources",
+  // fase 3 (criação de cards): só estas três a mais
+  "createJiraIssue", "searchJiraIssuesUsingJql", "getJiraProjectIssueTypesMetadata",
+] as const;
 type JiraTool = (typeof JIRA_TOOLS)[number];
 
-type Op = "getStatus" | "listTransitions" | "transition" | "comment";
+type Op = "getStatus" | "listTransitions" | "transition" | "comment" | "search" | "createIssue" | "issueTypes";
 const TOOL_OF_OP: Record<Op, JiraTool> = {
   getStatus: "getJiraIssue",
   listTransitions: "getTransitionsForJiraIssue",
   transition: "transitionJiraIssue",
   comment: "addCommentToJiraIssue",
+  search: "searchJiraIssuesUsingJql",
+  createIssue: "createJiraIssue",
+  issueTypes: "getJiraProjectIssueTypesMetadata",
 };
 /** Campos que cada ferramenta pode receber: nada além disso passa (o card pode ter texto tentando induzir o agente). */
 const ALLOWED_KEYS: Record<JiraTool, string[]> = {
@@ -26,11 +34,25 @@ const ALLOWED_KEYS: Record<JiraTool, string[]> = {
   getTransitionsForJiraIssue: ["cloudId", "issueIdOrKey"],
   transitionJiraIssue: ["cloudId", "issueIdOrKey", "transition"],
   addCommentToJiraIssue: ["cloudId", "issueIdOrKey", "commentBody", "contentFormat"],
+  searchJiraIssuesUsingJql: ["cloudId", "jql", "fields", "maxResults", "responseContentFormat"],
+  getJiraProjectIssueTypesMetadata: ["cloudId", "projectIdOrKey"],
+  createJiraIssue: ["cloudId", "projectKey", "issueTypeName", "summary", "description", "parent", "additional_fields", "contentFormat"],
 };
+const SEARCH_FIELDS = ["summary", "labels", "parent", "issuetype"];
+export const MAX_SEARCH_RESULTS = 50;
 
 export interface Expectation {
   op: Op;
+  /** Card da operação (fase 2). Vazio nas operações de projeto (busca, tipos, criação). */
   key: string;
+  /** search: o JQL exato. */
+  jql?: string;
+  /** issueTypes: o projeto. */
+  project?: string;
+  /** createIssue: o que foi aprovado, campo a campo. */
+  create?: CreateIssueInput;
+  /** createIssue: projetos em que o painel pode criar (o configurado). */
+  allowedProjects?: string[];
   transitionId?: string;
   text?: string;
   /** A ferramenta da operação foi liberada (e portanto chamada) pelo menos uma vez. */
@@ -48,6 +70,12 @@ export function guardJiraTool(toolName: string, input: Record<string, unknown>, 
   if (tool !== TOOL_OF_OP[exp.op]) return no(`nesta operação só ${TOOL_OF_OP[exp.op]} é permitida`);
   const extra = Object.keys(input).filter((k) => !ALLOWED_KEYS[tool].includes(k));
   if (extra.length) return no(`campos não permitidos: ${extra.join(", ")}`);
+  if (tool === "searchJiraIssuesUsingJql" || tool === "getJiraProjectIssueTypesMetadata" || tool === "createJiraIssue") {
+    const reason = guardProjectTool(tool, input, exp);
+    if (reason) return no(reason);
+    exp.called = true;
+    return { allow: true };
+  }
   if (typeof input.issueIdOrKey !== "string" || input.issueIdOrKey.toUpperCase() !== exp.key) return no(`só o card ${exp.key} pode ser tocado`);
   if (tool === "transitionJiraIssue") {
     const id = (input.transition as { id?: unknown } | undefined)?.id;
@@ -58,6 +86,36 @@ export function guardJiraTool(toolName: string, input: Record<string, unknown>, 
   return { allow: true };
 }
 
+const sameList = (a: unknown, b: string[]): boolean =>
+  Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Operações de projeto (fase 3): `null` = permitido; texto = motivo da recusa. */
+function guardProjectTool(tool: JiraTool, input: Record<string, unknown>, exp: Expectation): string | null {
+  if (tool === "searchJiraIssuesUsingJql") {
+    if (typeof exp.jql !== "string" || input.jql !== exp.jql) return "o JQL deve ser exatamente o pedido";
+    if (input.fields !== undefined && !(Array.isArray(input.fields) && input.fields.every((f) => typeof f === "string" && SEARCH_FIELDS.includes(f)))) return "campos de busca não permitidos";
+    if (input.maxResults !== undefined && !(typeof input.maxResults === "number" && input.maxResults >= 1 && input.maxResults <= MAX_SEARCH_RESULTS)) return "maxResults fora do limite";
+    return null;
+  }
+  if (tool === "getJiraProjectIssueTypesMetadata") {
+    return typeof exp.project === "string" && input.projectIdOrKey === exp.project ? null : `só o projeto ${exp.project ?? "?"} pode ser consultado`;
+  }
+  // createJiraIssue: só o aprovado, no projeto configurado
+  const c = exp.create;
+  if (!c) return "sem criação aprovada em andamento";
+  if (exp.called) return "o card desta operação já foi criado (nunca duas vezes)";
+  if (!exp.allowedProjects?.includes(c.project)) return `o projeto ${c.project} não é o configurado`;
+  if (input.projectKey !== c.project) return `só o projeto ${c.project} é permitido`;
+  if (input.issueTypeName !== c.issueType) return `só o tipo ${c.issueType} é permitido`;
+  if (input.summary !== c.summary) return "o título deve ser exatamente o aprovado";
+  if (input.description !== c.description) return "a descrição deve ser exatamente a aprovada";
+  if ((c.parent ?? undefined) !== (input.parent as string | undefined)) return c.parent ? `o pai deve ser ${c.parent}` : "esta criação não tem pai";
+  const extra = input.additional_fields;
+  if (!(typeof extra === "object" && extra !== null && !Array.isArray(extra) && Object.keys(extra).join() === "labels" && sameList((extra as { labels?: unknown }).labels, c.labels))) return "additional_fields deve ter só os labels aprovados";
+  if (input.contentFormat !== undefined && input.contentFormat !== "markdown") return "contentFormat deve ser markdown";
+  return null;
+}
+
 export interface McpJiraOptions {
   model: string;
   /** Site do Jira (cloudId). Sem ele, o agente descobre com `getAccessibleAtlassianResources`. */
@@ -65,6 +123,8 @@ export interface McpJiraOptions {
   /** Servidores MCP para o agilista (se o Atlassian MCP não vier da conta/config do Claude Code). */
   mcpServers?: Record<string, McpServerConfig>;
   timeoutMs?: number;
+  /** Projetos em que a criação é permitida (o configurado). Sem isto, criar é recusado. */
+  allowedProjects?: string[];
 }
 
 /** Monta o runner isolado do agilista: sem ferramentas nativas, sem arquivos de config, só o guard acima. */
@@ -92,7 +152,7 @@ export class McpJiraClient implements JiraClient {
   }
 
   private async run(exp: Omit<Expectation, "called">, prompt: string): Promise<Record<string, unknown>> {
-    if (!ISSUE_KEY.test(exp.key)) throw new Error("chave de card inválida");
+    if (exp.key && !ISSUE_KEY.test(exp.key)) throw new Error("chave de card inválida");
     const cwd = mkdtempSync(join(tmpdir(), "painel-agilista-"));
     const e: Expectation = { ...exp, called: false };
     this.expectations.set(cwd, e);
@@ -149,6 +209,46 @@ export class McpJiraClient implements JiraClient {
   async comment(key: string, text: string): Promise<void> {
     const r = await this.run({ op: "comment", key, text }, `${this.site()} Chame addCommentToJiraIssue para o card ${key} com commentBody exatamente igual ao texto entre as linhas ---, sem alterar nada:\n---\n${text}\n---\nResponda {"ok":true}. ${DATA_NOTE}`);
     if (r.ok !== true) throw new Error("o Jira não confirmou o comentário");
+  }
+
+  async searchIssues(jql: string): Promise<JiraIssueSummary[]> {
+    const r = await this.run({ op: "search", key: "", jql }, `${this.site()} Chame searchJiraIssuesUsingJql com jql exatamente igual ao texto entre as linhas ---, sem alterar nada, fields ["summary","labels","parent","issuetype"] e maxResults ${MAX_SEARCH_RESULTS}:\n---\n${jql}\n---\nResponda {"issues":[{"key":"<chave>","summary":"<título>","labels":["<label>"],"parent":"<chave do pai ou null>","issueType":"<tipo>"}]}. ${DATA_NOTE}`);
+    if (!Array.isArray(r.issues)) throw new Error("resposta sem issues");
+    return r.issues.flatMap((i: unknown): JiraIssueSummary[] => {
+      const o = (typeof i === "object" && i !== null ? i : {}) as Record<string, unknown>;
+      if (typeof o.key !== "string" || !ISSUE_KEY.test(o.key) || typeof o.summary !== "string") return [];
+      return [{
+        key: o.key, summary: o.summary,
+        labels: Array.isArray(o.labels) ? o.labels.filter((l): l is string => typeof l === "string") : [],
+        ...(typeof o.parent === "string" && ISSUE_KEY.test(o.parent) ? { parent: o.parent } : {}),
+        ...(typeof o.issueType === "string" ? { issueType: o.issueType } : {}),
+      }];
+    });
+  }
+
+  async getIssueTypes(project: string): Promise<JiraIssueType[]> {
+    if (!PROJECT_KEY.test(project)) throw new Error("projeto inválido");
+    const r = await this.run({ op: "issueTypes", key: "", project }, `${this.site()} Chame getJiraProjectIssueTypesMetadata com projectIdOrKey "${project}". Responda {"issueTypes":[{"id":"<id>","name":"<nome>","subtask":<true se for tipo de Sub-Task, senão false>}]}. ${DATA_NOTE}`);
+    if (!Array.isArray(r.issueTypes)) throw new Error("resposta sem tipos");
+    return r.issueTypes.flatMap((t: unknown): JiraIssueType[] => {
+      const o = (typeof t === "object" && t !== null ? t : {}) as Record<string, unknown>;
+      return typeof o.name === "string" && (typeof o.id === "string" || typeof o.id === "number") ? [{ id: String(o.id), name: o.name, subtask: o.subtask === true }] : [];
+    });
+  }
+
+  async createIssue(input: CreateIssueInput): Promise<{ key: string }> {
+    if (!PROJECT_KEY.test(input.project)) throw new Error("projeto inválido");
+    if (!this.o.allowedProjects?.includes(input.project)) throw new Error(`criar no projeto ${input.project} não é permitido`);
+    if (input.parent !== undefined && !ISSUE_KEY.test(input.parent)) throw new Error("pai inválido");
+    const fields = JSON.stringify({ labels: input.labels });
+    const r = await this.run({ op: "createIssue", key: "", create: input, allowedProjects: this.o.allowedProjects }, [
+      `${this.site()} Chame createJiraIssue UMA vez com exatamente estes valores, sem alterar nada: projectKey "${input.project}", issueTypeName ${JSON.stringify(input.issueType)}, summary ${JSON.stringify(input.summary)},`,
+      input.parent ? `parent "${input.parent}",` : "sem parent,",
+      `additional_fields ${fields}, contentFormat "markdown", e description exatamente igual ao texto entre as linhas ---:\n---\n${input.description}\n---\nResponda {"key":"<chave do card criado>"}. ${DATA_NOTE}`,
+    ].join(" "));
+    const key = typeof r.key === "string" ? r.key.toUpperCase() : "";
+    if (!ISSUE_KEY.test(key) || !key.startsWith(`${input.project}-`)) throw new Error("o Jira não devolveu a chave do card criado");
+    return { key };
   }
 }
 

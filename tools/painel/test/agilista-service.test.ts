@@ -85,7 +85,7 @@ test("a chave liga/desliga: desligado, o painel não toca no Jira; a escolha vai
   const repo = tmpRepo();
   const stateFile = join(tmpRepo(), "estado.json");
   const { painel, client } = setup(repo, { stateFile, enabled: false });
-  assert.deepEqual(painel.agilistaInfo(), { available: true, enabled: false, mode: "fake" });
+  assert.deepEqual(painel.agilistaInfo(), { available: true, enabled: false, mode: "fake", creation: false });
   const t = painel.createTask("login");
   writeJob(repo, "001-a", { status: "spec", jira: "PP-1" });
   appendEvent(repo, "001-a", "spec", "started");

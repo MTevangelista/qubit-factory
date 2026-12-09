@@ -48,3 +48,11 @@ export class FakeRunner implements AgentRunner {
   emit(id: RunId, ev: ActivityEvent): void { this.feeds.get(id)!.push(ev); }
   finish(id: RunId, ok = true): void { this.emit(id, { type: "result", ok, text: ok ? "pronto" : "falhou" }); }
 }
+
+export const draft = () => ({
+  story: { title: "Login com biometria", description: "Permitir entrar com Face ID.", acceptanceCriteria: ["Face ID autentica", "Falha cai na senha"] },
+  subtasks: [
+    { agent: "devIos", title: "Tela de biometria no app", description: "Implementar a tela." },
+    { agent: "devIos", title: "Fallback para senha", description: "Cair na senha quando falhar." },
+  ],
+});

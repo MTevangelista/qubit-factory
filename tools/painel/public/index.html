@@ -21,6 +21,15 @@
       <p id="new-error" class="error" role="alert" hidden></p>
     </form>
     <nav id="queue" aria-label="Fila do Dev iOS"></nav>
+    <section id="groups-box" class="new" hidden>
+      <form id="new-group">
+        <label for="initiative" class="sr">Nova iniciativa para o agilista</label>
+        <textarea id="initiative" rows="3" maxlength="3000" placeholder="Descreva uma iniciativa; o agilista propõe uma Story e Sub-Tasks no Jira (só cria depois do seu ok)" required></textarea>
+        <button type="submit">Pedir proposta ao agilista</button>
+        <p id="group-error" class="error" role="alert" hidden></p>
+      </form>
+      <nav id="groups" aria-label="Iniciativas do agilista"></nav>
+    </section>
   </aside>
   <main class="main" id="main" aria-live="polite">
     <p class="empty">Escolha uma tarefa na fila ou envie uma nova.</p>
@@ -33,6 +42,15 @@
     <textarea id="note" rows="4" maxlength="1000" required></textarea>
     <p id="rework-error" class="error" role="alert" hidden></p>
     <div class="row"><button type="button" id="rework-cancel">Cancelar</button><button type="submit" class="primary">Enviar ajuste</button></div>
+  </form>
+</dialog>
+<dialog id="another-dialog">
+  <form method="dialog" id="another-form">
+    <h2>Pedir outra versão</h2>
+    <label for="another-note">O que o agilista deve mudar?</label>
+    <textarea id="another-note" rows="4" maxlength="1000" required></textarea>
+    <p id="another-error" class="error" role="alert" hidden></p>
+    <div class="row"><button type="button" id="another-cancel">Cancelar</button><button type="submit" class="primary">Pedir</button></div>
   </form>
 </dialog>
 <script src="/app.js" type="module"></script>
