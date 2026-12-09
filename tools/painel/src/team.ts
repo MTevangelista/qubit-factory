@@ -37,6 +37,8 @@ export interface TeamOptions {
   initiatives?: Initiatives;
   mergePollMs?: number;
   pollMs?: number;
+  /** De quanto em quanto tempo reavaliar as dependências, mesmo sem mudança nos painéis (o job.json pode mudar fora deles). */
+  evaluateMs?: number;
 }
 
 interface Entry { spec: AgentSpec; panel?: Painel }
@@ -52,11 +54,16 @@ export class Team {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(taskId: string | null) => void>();
   private saveTimer: NodeJS.Timeout | null = null;
-  private constructor(private readonly o: Pick<TeamOptions, "stateFile" | "agilista" | "initiatives">, readonly groups: ExclusiveGroups, entries: Entry[], private readonly managed: boolean, planner?: Planner, missions: Mission[] = []) {
+  private evalTimer: NodeJS.Timeout | null = null;
+  private constructor(private readonly o: Pick<TeamOptions, "stateFile" | "agilista" | "initiatives" | "evaluateMs">, readonly groups: ExclusiveGroups, entries: Entry[], private readonly managed: boolean, planner?: Planner, missions: Mission[] = []) {
     for (const e of entries) this.entries.set(e.spec.id, e);
     if (planner) {
       this.coordinator = new Coordinator(this.host(), planner, missions);
       this.coordinator.onChange = () => this.emit(null);
+    }
+    if (this.coordinator && managed) {
+      this.evalTimer = setInterval(() => this.coordinator?.evaluate(), o.evaluateMs ?? 3000);
+      this.evalTimer.unref();
     }
     for (const e of this.entries.values()) {
       e.panel?.subscribe((id) => { this.coordinator?.evaluate(); this.emit(id); });
@@ -216,6 +223,7 @@ export class Team {
 
   flush(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
+    if (this.evalTimer) clearInterval(this.evalTimer);
     this.saveTimer = null;
     for (const e of this.entries.values()) e.panel?.flush();
     this.save();
