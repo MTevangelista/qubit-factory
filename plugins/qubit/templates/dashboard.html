@@ -88,13 +88,58 @@
   .meter { height:6px; border-radius:3px; background:var(--bd); overflow:hidden; }
   .meter i { display:block; height:100%; background:var(--run); border-radius:3px; }
   .meter.warn i { background:var(--warn); } .meter.full i { background:var(--bad); }
+
+  /* acessibilidade */
+  .sr { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
+  :focus-visible { outline:2px solid var(--run); outline-offset:2px; }
+  @media (prefers-reduced-motion: reduce) { .dot.run { animation:none !important; } }
+
+  /* agora: raias dos jobs ativos */
+  #now { margin:0 0 18px; }
+  #now h2 { font-size:15px; margin:0 0 8px; display:flex; align-items:center; gap:8px; }
+  #lanes { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr)); gap:10px; }
+  .lane { background:var(--card); border:1px solid var(--bd); border-left:4px solid var(--run); border-radius:10px; padding:10px 12px; min-width:0; }
+  .lane.wait { border-left-color:var(--warn); }
+  .lane .top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .lane .jid { font-weight:600; word-break:break-word; background:none; border:none; padding:0; font-size:14px; color:var(--fg); cursor:pointer; text-align:left; text-decoration:underline; text-decoration-color:var(--bd); text-underline-offset:3px; }
+  .lane .ttl { color:var(--mut); font-size:12px; margin:2px 0 6px; word-break:break-word; }
+  .lane .ph { font-size:12px; color:var(--mut); margin-bottom:6px; }
+  .lane .ph b { color:var(--fg); }
+  .agent { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; padding:4px 0; border-top:1px solid var(--bd); font-size:13px; }
+  .agent:first-of-type { border-top:none; }
+  .agent .nm { font-weight:600; } .agent .md { color:var(--mut); font-size:12px; }
+  .agent .doing { color:var(--mut); font-size:12px; font-style:italic; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--mut); flex:none; }
+  .dot.run { background:var(--run); animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow:0 0 0 4px color-mix(in srgb, var(--run) 25%, transparent); } }
+  .lane .calls { display:grid; grid-template-columns:auto 1fr auto; gap:4px 8px; align-items:center; margin-top:6px; font-size:12px; color:var(--mut); }
+  .lane .calls b { color:var(--fg); font-variant-numeric:tabular-nums; }
+
+  /* fases do job (events.jsonl) */
+  .phases { list-style:none; margin:10px 0 0; padding:0; }
+  .phases > li { position:relative; padding:0 0 8px 22px; font-size:12px; border-left:2px solid var(--bd); margin-left:6px; }
+  .phases > li:last-child { border-left-color:transparent; padding-bottom:2px; }
+  .phases > li > .mk { position:absolute; left:-9px; top:0; width:16px; height:16px; border-radius:50%; background:var(--card); border:2px solid currentColor;
+                       display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; line-height:1; box-sizing:border-box; }
+  .phases .hd { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; }
+  .phases .pn { font-weight:600; font-size:13px; color:var(--fg); }
+  .phases .du { color:var(--mut); font-variant-numeric:tabular-nums; }
+  .phases .sm { display:block; color:var(--mut); word-break:break-word; margin-top:1px; }
+  .phases .sub2 { list-style:none; margin:3px 0 0; padding:0; color:var(--mut); }
+  .phases .sub2 li { word-break:break-word; } .phases .sub2 .ok { color:var(--ok); } .phases .sub2 .no { color:var(--bad); }
+  .st-run { color:var(--run); } .st-ok { color:var(--ok); } .st-bad { color:var(--bad); } .st-wait { color:var(--warn); } .st-mut { color:var(--mut); }
+  .phases .tag { margin-left:0; }
+  .src { color:var(--mut); font-size:11px; margin:8px 0 0; }
+  @media (max-width:420px) { body { padding:12px; } }
 </style>
 </head>
 <body>
 <h1>Software Factory</h1>
 <div class="sub" id="meta">Servir com: <code>python3 -m http.server -d factory 8000</code></div>
 <div id="summary" role="group" aria-label="Filtrar jobs por situação"></div>
+<section id="now" aria-labelledby="now-h" hidden><h2 id="now-h">Agora</h2><div id="lanes"></div></section>
 <div id="board"></div>
+<div id="live" class="sr" role="status" aria-live="polite" aria-atomic="true"></div>
 <script>
 const $ = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 const get = async (u) => { const r = await fetch(u, {cache:'no-store'}); if (!r.ok) throw new Error(u + ' ' + r.status); return r; };
@@ -133,19 +178,29 @@ function fmtDur(d) {
   const h = Math.floor(m / 60); if (h < 24) return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
   const dd = Math.floor(h / 24); return dd + ' d' + (h % 24 ? ' ' + (h % 24) + ' h' : '');
 }
+// Texto com tempo que anda sozinho (ticker de 1 s abaixo); fora da comparação que decide refazer o card.
+const live = (prefix, since, base = 0, cls = null, tag = 'span') => {
+  const e = $(tag, cls); Object.assign(e.dataset, { since, base, prefix });
+  e.textContent = prefix + fmtDur(base + Date.now() - since); return e;
+};
+setInterval(() => document.querySelectorAll('[data-since]').forEach(e => {
+  e.textContent = e.dataset.prefix + fmtDur(+e.dataset.base + Date.now() - +e.dataset.since);
+}), 1000);
 const sortedEvents = (job) => [...(job.events || [])].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 const lastEventAt = (job) => Math.max(-Infinity, ...(job.events || []).map(e => ms(e.at)).filter(t => t != null));
 // Tempo gasto em cada etapa: o intervalo entre um evento e o seguinte conta para a etapa do primeiro.
 // O último evento conta até agora só se o job está rodando. Retrabalho soma na mesma etapa.
+// O trecho ainda em andamento (último evento, job rodando) sai à parte em liveIdx/liveSince:
+// quem desenha atualiza esse tempo a cada segundo sem refazer o card.
 function stageDurations(job) {
   const evs = sortedEvents(job).map(e => ({ k: stageFromAgent(e.agent), t: ms(e.at) })).filter(e => e.t != null);
-  const out = Array(STAGES.length).fill(0);
+  const out = Array(STAGES.length).fill(0); let liveIdx = null, liveSince = null;
   evs.forEach((e, i) => {
     if (e.k == null) return;
-    const end = i + 1 < evs.length ? evs[i + 1].t : groupOf(job.status) === 'run' ? Date.now() : null;
-    if (end != null) out[e.k] += Math.max(0, end - e.t);
+    if (i + 1 < evs.length) out[e.k] += Math.max(0, evs[i + 1].t - e.t);
+    else if (groupOf(job.status) === 'run') { liveIdx = e.k; liveSince = e.t; }
   });
-  return out;
+  return { out, liveIdx, liveSince };
 }
 function stageFromAgent(a) {
   if (!a) return 0;
@@ -172,16 +227,16 @@ function currentStage(job, decision) {
 }
 function stageBar(job, decision) {
   const { idx, mode } = currentStage(job, decision);
-  const dur = stageDurations(job);
+  const { out: dur, liveIdx, liveSince } = stageDurations(job);
   const bar = $('div', 'stages'); bar.setAttribute('role', 'list');
   STAGES.forEach((name, i) => {
     let cls = '';
     if (mode === 'done' || i < idx) cls = 'done';
     else if (i === idx) cls = mode === 'stop' ? 'stop' : mode === 'wait' ? 'wait' : 'cur';
     const el = $('div', 'stage ' + cls); el.append($('span', null, name)); el.setAttribute('role', 'listitem');
-    if (dur[i] >= 1000) el.append($('small', null, fmtDur(dur[i])));
-    el.title = name + (cls === 'cur' ? ' (atual)' : cls === 'stop' ? ' (parou aqui)' : cls === 'wait' ? ' (aguardando você)' : cls === 'done' ? ' (concluída)' : '')
-      + (dur[i] >= 1000 ? ' · ' + fmtDur(dur[i]) : '');
+    if (i === liveIdx) el.append(live('', liveSince, dur[i], null, 'small'));
+    else if (dur[i] >= 1000) el.append($('small', null, fmtDur(dur[i])));
+    el.title = name + (cls === 'cur' ? ' (atual)' : cls === 'stop' ? ' (parou aqui)' : cls === 'wait' ? ' (aguardando você)' : cls === 'done' ? ' (concluída)' : '');
     if (cls === 'cur' || cls === 'stop' || cls === 'wait') el.setAttribute('aria-current', 'step');
     bar.append(el);
   });
@@ -272,16 +327,15 @@ async function roundTabs(id, job, rounds) {
 // ---------- quanto tempo parado ----------
 function idleLine(id, job, group, last) {
   if (!isFinite(last) || group === 'done') return null;
-  const ago = fmtDur(Date.now() - last);
   if (group === 'attn') {
     const e = $('div', 'idle ' + (job.status === 'approving' ? 'wait' : 'attn'));
-    e.append('Aguardando você há ' + ago + ' · ');
+    e.append(live('Aguardando você há ', last), ' · ');
     if (job.status === 'approving') e.append('rode ', $('code', null, '/qubit approve ' + id));
     else e.append('veja o motivo em ', $('code', null, 'decision.md'));
     return e;
   }
   const stale = Date.now() - last > STALE_MIN * 60000;
-  const e = $('div', 'idle' + (stale ? ' stale' : ''), (stale ? 'Sem evento novo há ' : 'Último evento há ') + ago);
+  const e = $('div', 'idle' + (stale ? ' stale' : '')); e.append(live(stale ? 'Sem evento novo há ' : 'Último evento há ', last));
   if (stale) e.title = `Rodando sem evento novo há mais de ${STALE_MIN} min: pode estar travado`;
   return e;
 }
@@ -305,13 +359,149 @@ function budget(job) {
   return b;
 }
 
+// ---------- fases do job (events.jsonl) ----------
+const PHASE_NAME = { init:'Início', spec:'Spec', build:'Build', gates:'Gates', review:'Reviews', approve:'Aprovação', mr:'MR', learn:'Aprendizado', cleanup:'Limpeza' };
+const PHASE_AGENT = { spec:'spec-writer', build:'builder', approve:'approver', learn:'learner' };
+const STATUS_PHASE = { init:'init', spec:'spec', building:'build', gates:'gates', reviewing:'review', approving:'approve', 'mr-open':'mr', merged:'mr' };
+const AGENT_PHASE = a => !a ? null : a === 'spec-writer' ? 'spec' : a === 'builder' ? 'build' : a === 'gates' ? 'gates'
+  : a.startsWith('reviewer') ? 'review' : a === 'approver' ? 'approve' : a === 'learner' ? 'learn' : null;
+const SEG_VIEW = { run:['rodando', '●', 'st-run'], ok:['concluída', '✓', 'st-ok'], bad:['falhou', '✕', 'st-bad'],
+                   esc:['ESCALATE', '!', 'st-bad'], wait:['esperando', '⏸', 'st-wait'], stop:['interrompida', '✕', 'st-bad'] };
+
+// events.jsonl → [{phase,status,summary,t}]; null se o arquivo não existe (job anterior ao log)
+async function loadPhaseEvents(id) {
+  const raw = await text(`jobs/${id}/events.jsonl`); if (raw == null) return null;
+  const out = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try { const e = JSON.parse(line), t = ms(e.ts);
+      if (e && PHASE_NAME[e.phase] && t != null) out.push({ phase:e.phase, status:String(e.status), summary:String(e.summary || ''), t }); } catch {}
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+// Sem events.jsonl: reconstrói das chamadas de agente do job.json (modelo/effort entram no resumo).
+function legacyPhaseEvents(job) {
+  const evs = sortedEvents(job).map(e => ({ phase:AGENT_PHASE(e.agent), status:'done', t:ms(e.at),
+    summary:[e.agent, e.model, e.effort].filter(Boolean).join(' · ') + (e.note ? ' — ' + e.note : '') })).filter(e => e.phase && e.t != null);
+  if (evs.length && groupOf(job.status) === 'run') evs[evs.length - 1].status = 'started';
+  return evs;
+}
+const segmentsOf = (evs) => evs.reduce((out, e) => {
+  const l = out[out.length - 1]; if (l && l.phase === e.phase) l.evs.push(e); else out.push({ phase:e.phase, evs:[e] }); return out;
+}, []);
+// revisores da lista do job que ainda não têm resultado nesta fase de review
+function pendingReviewers(job, seg) {
+  const done = seg.evs.filter(e => e.status !== 'started').map(e => e.summary.toLowerCase());
+  return (job.reviewers || []).filter(n => !done.some(t => t.includes(String(n).toLowerCase())));
+}
+function segState(job, seg, isLast, group) {
+  const es = seg.evs, l = es[es.length - 1];
+  if (seg.phase === 'review' && es.some(e => e.status === 'failed' || e.status === 'error')) return 'bad';
+  if (isLast && group === 'run' && seg.phase === 'review' && l.status !== 'failed' && pendingReviewers(job, seg).length) return 'run';
+  switch (l.status) {
+    case 'started': return !isLast ? 'ok' : group === 'run' ? 'run' : group === 'attn' ? 'stop' : 'ok';
+    case 'failed': return 'bad';
+    case 'error': return seg.phase === 'approve' ? 'esc' : 'bad';
+    case 'waiting': return 'wait';
+    default: return 'ok';
+  }
+}
+function analyse(job, evs, group) {
+  const segs = segmentsOf(evs).map((seg, i, all) => {
+    const isLast = i === all.length - 1, state = segState(job, seg, isLast, group);
+    const start = seg.evs[0].t, next = isLast ? null : all[i + 1].evs[0].t;
+    return { ...seg, isLast, state, start, end: next ?? seg.evs[seg.evs.length - 1].t, open: isLast && (state === 'run' || state === 'wait') };
+  });
+  const seen = {}; segs.forEach(s => { s.n = seen[s.phase] = (seen[s.phase] || 0) + 1; });
+  return { segs, tries: seen };
+}
+function phaseList(job, evs, group, legacy) {
+  const { segs, tries } = analyse(job, evs, group);
+  const box = $('div', 'phasebox'); box.append($('div', 'row', 'Fases'));
+  const ol = $('ol', 'phases'); ol.setAttribute('aria-label', 'Fases do job');
+  for (const sg of segs) {
+    const [label0, glyph, cls] = SEG_VIEW[sg.state];
+    const lastE = sg.evs[sg.evs.length - 1];
+    const label = sg.state === 'ok' ? (lastE.status === 'passed' ? 'passou' : 'concluída') : sg.state === 'wait' && sg.phase === 'approve' ? 'esperando aprovação' : label0;
+    const li = $('li', cls); const mk = $('span', 'mk', glyph); mk.setAttribute('aria-hidden', 'true'); li.append(mk);
+    const hd = $('div', 'hd'); hd.append($('span', 'pn', PHASE_NAME[sg.phase]), $('span', cls, label));
+    hd.lastChild.style.fontWeight = '600';
+    if (sg.open) hd.append(live('', sg.start, 0, 'du')); else if (sg.end - sg.start >= 1000) hd.append($('span', 'du', fmtDur(sg.end - sg.start)));
+    if (tries[sg.phase] > 1) hd.append($('span', 'tag', 'tentativa ' + sg.n));
+    const when = $('span', 'du', fmtTime(new Date(sg.start).toISOString())); hd.append(when);
+    li.append(hd);
+    const notes = sg.evs.filter(e => e.status !== 'started' && e.summary);
+    if (sg.phase === 'review' && !legacy && sg.evs.length > 1) {
+      const ul = $('ul', 'sub2');
+      for (const e of sg.evs.filter(e => e.status !== 'started')) {
+        const li2 = $('li', e.status === 'passed' ? 'ok' : e.status === 'failed' || e.status === 'error' ? 'no' : '');
+        li2.append((e.status === 'passed' ? '✓ ' : e.status === 'failed' || e.status === 'error' ? '✕ ' : '· ') + (e.summary || e.status)); ul.append(li2);
+      }
+      li.append(ul);
+    } else if (legacy && sg.evs.length > 1) {
+      const ul = $('ul', 'sub2'); for (const e of sg.evs) ul.append($('li', null, e.summary)); li.append(ul);
+    } else {
+      const sm = (notes[notes.length - 1] || lastE).summary; if (sm) li.append($('span', 'sm', sm));
+    }
+    ol.append(li);
+  }
+  box.append(ol);
+  if (legacy) box.append($('div', 'src', 'Job sem events.jsonl: fases reconstruídas das chamadas de agente do job.json.'));
+  return box;
+}
+// Resumo do que o job está fazendo agora (usado pelas raias e pelos avisos de fase)
+function nowInfo(id, job, evs, group, legacy) {
+  const { segs } = analyse(job, evs, group);
+  const last = segs[segs.length - 1];
+  const phase = last ? last.phase : STATUS_PHASE[job.status] || null;
+  const calls = sortedEvents(job);
+  const callOf = (name) => [...calls].reverse().find(c => c.agent === name);
+  let names = [];
+  if (phase === 'review') names = last ? pendingReviewers(job, last).map(n => 'reviewer-' + n) : [];
+  else if (PHASE_AGENT[phase]) names = [PHASE_AGENT[phase]];
+  if (phase === 'review' && !names.length && calls.length) names = [calls[calls.length - 1].agent];
+  const agents = names.map(n => ({ name:n, call:callOf(n) }));
+  return { id, job, group, phase, state: last ? last.state : 'run', since: last ? last.start : null, agents, legacy,
+           key: [job.status, phase, last ? last.state : '', last ? last.evs.length : 0].join('|') };
+}
+
+// ---------- raias "agora" ----------
+function lane(info) {
+  const { id, job, phase, agents } = info;
+  const l = $('article', 'lane'); l.dataset.key = id; l.setAttribute('aria-label', 'Job ' + id);
+  const top = $('div', 'top'); const b = $('button', 'jid', id); b.type = 'button'; b.title = 'Ir para o card do job';
+  b.addEventListener('click', () => { const c = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`); if (c) { c.hidden = false; c.scrollIntoView({ block:'start' }); const h = c.querySelector('h2'); h.tabIndex = -1; h.focus(); } });
+  top.append(b, $('span', 'pill ' + job.status, job.status)); l.append(top);
+  if (job.title) l.append($('div', 'ttl', job.title));
+  const ph = $('div', 'ph'); ph.append('Fase ', $('b', null, phase ? PHASE_NAME[phase] : '?'));
+  if (info.since != null) ph.append(' · ', live('há ', info.since));
+  l.append(ph);
+  if (!agents.length) {
+    const a = $('div', 'agent'); const d = $('span', 'dot run'); d.setAttribute('aria-hidden', 'true');
+    a.append(d, $('span', 'doing', phase === 'gates' ? 'Rodando os gates (script, sem agente)' : 'Sem agente nesta fase')); l.append(a);
+  }
+  for (const { name, call } of agents) {
+    const a = $('div', 'agent'); const d = $('span', 'dot run'); d.setAttribute('aria-hidden', 'true');
+    a.append(d, $('span', 'nm', name), $('span', 'md', call ? [call.model, call.effort].filter(Boolean).join(' · ') : 'modelo ainda não registrado'));
+    l.append(a);
+  }
+  const calls = $('div', 'calls'); calls.append(meterRow('chamadas', (job.events || []).length, job.max_agent_calls, true)); l.append(calls);
+  return l;
+}
+
 // ---------- card ----------
 async function card(id) {
   const c = $('div', 'card'); c.dataset.id = id; const h = $('h2', null, id); c.append(h);
   let job;
   try { job = await (await get(`jobs/${id}/job.json`)).json(); } catch { c.append($('div', 'err', 'job.json ausente ou inválido')); return c; }
   const decision = await text(`jobs/${id}/decision.md`);
-  const group = groupOf(job.status), last = lastEventAt(job);
+  const group = groupOf(job.status);
+  const phaseEvs = await loadPhaseEvents(id), legacy = phaseEvs == null;
+  const pevs = legacy ? legacyPhaseEvents(job) : phaseEvs;
+  // "último evento": o mais recente entre o log de fases e as chamadas de agente
+  const last = Math.max(lastEventAt(job), ...pevs.map(e => e.t));
+  c.dataset.key = id; c.id = 'job-' + id;
+  c._info = nowInfo(id, job, pevs, group, legacy);
   c.classList.add('g-' + group, 's-' + job.status);
   c.dataset.group = group; c.dataset.rank = RANK[group]; c.dataset.last = isFinite(last) ? last : 0;
   h.append(' ', $('span', 'pill ' + job.status, job.status));
@@ -319,6 +509,7 @@ async function card(id) {
   const idle = idleLine(id, job, group, last); if (idle) c.append(idle);
   c.append(stageBar(job, decision));
   const r = $('div', 'row'); r.append('tipo ', $('b', null, job.type)); c.append(r);
+  if (pevs.length && group !== 'done') c.append(phaseList(job, pevs, group, legacy));
   if (group !== 'done') c.append(budget(job));
   if (job.branch || job.mr) {
     const br = $('div', 'row');
@@ -339,6 +530,7 @@ async function card(id) {
     c.append(b);
     if (!s.expanded) return c;
     c.append(budget(job));
+    if (pevs.length) c.append(phaseList(job, pevs, group, legacy));
   }
 
   // rodadas: diretórios round-N/ existentes ∪ 1..job.round
@@ -348,7 +540,7 @@ async function card(id) {
   c.append(await roundTabs(id, job, [...rounds].sort((a, b) => a - b)));
 
   const n = (job.events || []).length;
-  c.append(persistentDetails(id, 'timeline', `linha do tempo (${n})`, async (b) => b.append(n ? timeline(job) : $('div', 'empty', 'Sem eventos.'))));
+  c.append(persistentDetails(id, 'timeline', `chamadas de agente (${n})`, async (b) => b.append(n ? timeline(job) : $('div', 'empty', 'Sem eventos.'))));
   for (const f of ['spec.md', 'build.md', 'decision.md', 'baseline.md']) {
     c.append(persistentDetails(id, f, f, async (b) => b.append($('pre', null, (await text(`jobs/${id}/${f}`)) ?? '(não existe ainda)'))));
   }
@@ -356,9 +548,29 @@ async function card(id) {
   return c;
 }
 
+const sig = (el) => { const c = el.cloneNode(true); c.querySelectorAll('[data-since]').forEach(e => { e.textContent = ''; }); return c.outerHTML; };
+// troca um elemento mantendo o foco no mesmo controle (teclado e leitor de tela não perdem o lugar)
+function swap(old, neu) {
+  const sel = 'button,summary,a[href],h2[tabindex]';
+  const idx = old.contains(document.activeElement) ? [...old.querySelectorAll(sel)].indexOf(document.activeElement) : -1;
+  old.replaceWith(neu);
+  if (idx >= 0) neu.querySelectorAll(sel)[idx]?.focus({ preventScroll:true });
+}
+// Só mexe no DOM do que mudou: o que ficou igual (fora os tempos que andam sozinhos) não é tocado, então não pisca.
+function reconcile(box, els) {
+  const old = new Map([...box.children].filter(e => e.dataset.key).map(e => [e.dataset.key, e]));
+  const next = els.map(n => {
+    n._sig = n._sig || sig(n); const o = old.get(n.dataset.key);
+    if (!o) return n;
+    if (o._sig === n._sig) { o._info = n._info; return o; }
+    swap(o, n); return n;
+  });
+  [...box.children].filter(e => !next.includes(e)).forEach(e => e.remove());
+  next.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+}
 async function refreshCard(id) {
   const old = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
-  const neu = await card(id); applyFilter(neu); if (old) old.replaceWith(neu);
+  const neu = await card(id); neu._sig = sig(neu); applyFilter(neu); if (old) swap(old, neu);
 }
 
 // ---------- resumo e filtro ----------
@@ -386,6 +598,27 @@ function summary(cards) {
   }));
 }
 
+const nowBox = document.getElementById('now'), lanesBox = document.getElementById('lanes');
+function nowPanel(infos) {
+  const act = infos.filter(i => i.group === 'run').map(lane);
+  nowBox.hidden = !infos.length;
+  document.getElementById('now-h').replaceChildren('Agora ', Object.assign($('span', 'tag', act.length ? act.length + (act.length === 1 ? ' job ativo' : ' jobs ativos') : 'nada rodando')));
+  reconcile(lanesBox, act);
+  if (!act.length && !lanesBox.querySelector('.sub')) lanesBox.append($('div', 'sub', 'Nenhum agente trabalhando agora.'));
+}
+// aviso discreto (aria-live polite) quando um job muda de fase; a primeira carga não anuncia nada
+let seenKeys = null;
+function announce(infos) {
+  const msgs = [];
+  if (seenKeys) for (const i of infos) {
+    if (seenKeys.get(i.id) === i.key) continue;
+    const v = SEG_VIEW[i.state] || [''];
+    msgs.push(`${i.id}: ${i.phase ? PHASE_NAME[i.phase] : i.job.status}${i.state === 'run' ? '' : ' ' + v[0]}${i.job.status === 'approving' ? ', aguardando sua aprovação' : ''}`);
+  }
+  seenKeys = new Map(infos.map(i => [i.id, i.key]));
+  if (msgs.length) document.getElementById('live').textContent = msgs.join('. ');
+}
+
 let busy = false;
 async function refresh() {
   if (busy) return; busy = true;
@@ -393,11 +626,16 @@ async function refresh() {
     const { dirs } = await listDir('jobs/');
     const ids = dirs.sort();
     const cards = await Promise.all(ids.map(card));
+    cards.forEach(c => { c._sig = sig(c); });
     // quem precisa de você primeiro, depois rodando, depois concluídos; dentro do grupo, mais recente primeiro
     cards.sort((a, b) => (+a.dataset.rank || 0) - (+b.dataset.rank || 0) || (+b.dataset.last || 0) - (+a.dataset.last || 0));
-    summary(cards); cards.forEach(applyFilter);
-    const board = document.getElementById('board'); board.replaceChildren(...cards);
+    const board = document.getElementById('board');
+    reconcile(board, cards);
+    const shown = [...board.querySelectorAll('.card')];
+    summary(shown); shown.forEach(applyFilter);
     if (!ids.length) board.append($('div', 'sub', 'Nenhum job ainda. Rode /qubit <descrição>.'));
+    const infos = cards.map(c => c._info).filter(Boolean);
+    nowPanel(infos); announce(infos);
     document.getElementById('meta').textContent = 'Atualizado às ' + new Date().toLocaleTimeString('pt-BR') + ' · a cada 2 s';
   } catch (e) { document.getElementById('meta').textContent = 'Erro: ' + e.message + ' (sirva a pasta factory/ com http.server)'; }
   finally { busy = false; }

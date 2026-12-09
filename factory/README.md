@@ -103,6 +103,7 @@ INIT (worktree + push da branch + baseline) -> SPEC -> BUILD -> GATES --FAIL--> 
 - Quem escreve: só o orquestrador, com `bash plugins/qubit/scripts/factory-event.sh <repo> <job-id> <phase> <status> "<resumo>"`. O helper valida `phase` e `status`, tira quebras de linha e grava a linha numa única escrita `O_APPEND`. Nunca falha o job: erro vira aviso no stderr.
 - Quem lê: faz `tail` do arquivo (guarde o offset em bytes). Jobs anteriores ao log não têm o arquivo; leia `job.json` para eles.
 - O arquivo fica com o job (local e ignorado pelo git) e sobrevive ao `/qubit cleanup`.
+- O dashboard (`python3 -m http.server -d factory 8000`) lê o log: a seção **Agora** mostra os jobs ativos com agente, modelo e chamadas, e cada card ganha a linha do tempo das fases. Job sem `events.jsonl` cai no `job.json`.
 - Fases com início e fim: `init` (`started`, `done`/`error`), `spec` (`started`, `done`/`error`), `build` (`started`, `passed`/`failed` por rodada), `gates` (`started`, `passed`/`failed`), `review` (`started`, um `passed`/`failed` por revisor), `approve` (`started`, depois `waiting` no `APPROVE` ou `error` no `ESCALATE`), `mr`, `learn`, `cleanup`.
 - Não é chamada de agente: não entra em `events` do `job.json` nem em `max_agent_calls`.
 
