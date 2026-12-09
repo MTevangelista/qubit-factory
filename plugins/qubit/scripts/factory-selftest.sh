@@ -203,6 +203,24 @@ setcfg FACTORY_PROFILE python
 check "python detecta pasta tests/"          bash -c "bash '$GATES' baseline '$T' | grep -q 'pytest'"
 (cd "$T" && rm -rf tests)
 
+echo "== Lint do perfil ios (não varre .build/)"
+check "ios define FACTORY_LINT_BIN"                 bash -c "source profiles/ios.sh; [[ \$FACTORY_LINT_BIN == swiftlint && \$FACTORY_LINT_CMD == *.build* ]]"
+check "gates conferem o binário explícito do lint"  grep -q 'FACTORY_LINT_BIN' scripts/factory-gates.sh
+if command -v swiftlint >/dev/null 2>&1; then
+  L="$(mktemp -d)"
+  (cd "$L" && git init -q -b main && mkdir -p Sources .build/out Pods/X && printf 'public struct Alpha {}\n' > Sources/Alpha.swift \
+    && printf 'let a = [1,\n2,]\n' > .build/out/gen.swift && printf 'let b = [1,\n2,]\n' > Pods/X/p.swift)
+  lintrun() { (cd "$L" && source "$ROOT/profiles/ios.sh" && bash -c "$FACTORY_LINT_CMD"); }
+  check "ios: ignora violações em .build/ e Pods/"  lintrun
+  printf 'public let b = [1,\n2,]\n' > "$L/Sources/B.swift"
+  lintrun_fails() { ! lintrun; }
+  check "ios: ainda reprova violação em Sources/"   lintrun_fails
+  rm -f "$L/Sources/B.swift"
+  printf 'excluded:\n  - Sources/Gen\n' > "$L/.swiftlint.yml"; mkdir -p "$L/Sources/Gen"; printf 'public let c = [1,\n2,]\n' > "$L/Sources/Gen/G.swift"
+  check "ios: respeita o excluded: do .swiftlint.yml" lintrun
+  rm -rf "$L"
+fi
+
 echo "== Gate ui (quais revisores rodam)"
 setcfg FACTORY_PROFILE ios
 check "sem mudança de UI = UI: no"           bash -c "bash '$GATES' ui '$T' | head -1 | grep -qx 'UI: no'"
@@ -327,23 +345,6 @@ check "status inválido: sai 0 e não grava"         bash -c "bash '$EVT' '$EV' 
 check "job-id com .. não escapa de factory/jobs"   bash -c "bash '$EVT' '$EV' ../../x spec done x 2>/dev/null; [[ \$? -eq 0 ]] && ! test -e '$EV/x/events.jsonl' && ! test -e '$EV/events.jsonl'"
 check "job inexistente: sai 0 sem criar pasta"     bash -c "bash '$EVT' '$EV' 009-z spec done x 2>/dev/null; [[ \$? -eq 0 ]] && ! test -d '$EV/factory/jobs/009-z'"
 check "sem argumentos: sai 0 (nunca derruba o job)" exit_is 0 bash "$EVT"
-
-echo "== Lint do perfil ios (não varre .build/)"
-check "ios define FACTORY_LINT_BIN"                 bash -c "source profiles/ios.sh; [[ \$FACTORY_LINT_BIN == swiftlint && \$FACTORY_LINT_CMD == *.build* ]]"
-check "gates conferem o binário explícito do lint"  grep -q 'FACTORY_LINT_BIN' scripts/factory-gates.sh
-if command -v swiftlint >/dev/null 2>&1; then
-  L="$(mktemp -d)"; trap 'rm -rf "$T" "$I" "$N" "$EV" "$L"' EXIT
-  (cd "$L" && git init -q -b main && mkdir -p Sources .build/out Pods/X && printf 'public struct Alpha {}\n' > Sources/Alpha.swift \
-    && printf 'let a = [1,\n2,]\n' > .build/out/gen.swift && printf 'let b = [1,\n2,]\n' > Pods/X/p.swift)
-  lintrun() { (cd "$L" && source "$ROOT/profiles/ios.sh" && bash -c "$FACTORY_LINT_CMD"); }
-  check "ios: ignora violações em .build/ e Pods/"  lintrun
-  printf 'public let b = [1,\n2,]\n' > "$L/Sources/B.swift"
-  lintrun_fails() { ! lintrun; }
-  check "ios: ainda reprova violação em Sources/"   lintrun_fails
-  rm -f "$L/Sources/B.swift"
-  printf 'excluded:\n  - Sources/Gen\n' > "$L/.swiftlint.yml"; mkdir -p "$L/Sources/Gen"; printf 'public let c = [1,\n2,]\n' > "$L/Sources/Gen/G.swift"
-  check "ios: respeita o excluded: do .swiftlint.yml" lintrun
-fi
 
 echo
 echo "Resultado: $PASS ok, $FAILS falhas"
