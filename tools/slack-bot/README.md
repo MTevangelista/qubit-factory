@@ -14,11 +14,11 @@ Slack (@bot descrição) -> Bolt Socket Mode -> Claude Agent SDK (cwd = repo) ->
 ## O que o spike faz
 
 - `app_mention` com uma descrição inicia um job e responde **na thread**.
-- Enquanto roda, lê `factory/jobs/<id>/job.json` a cada 5 s e posta mudanças de fase, rodada, agente e a linha do gate (`GATES: PASS`).
+- Enquanto roda, faz `tail` de `factory/jobs/<id>/events.jsonl` (log de eventos da fábrica, formato em `factory/README.md`) e posta cada evento na thread: preparação, spec, build, gates, cada revisor, aprovação, MR. Lê só o que foi acrescentado (offset em bytes) e ignora linha incompleta ou fora do contrato. **Fallback:** job sem esse arquivo (anterior ao log) cai no polling de `job.json` a cada 5 s (fase, rodada, agente, linha do gate). O `job.json` continua sendo lido para o estado final e para decidir quando mostrar os botões.
 - Ao terminar, posta o resultado. Se o job está em `approving` ou `needs-human`, mostra **Aprovar** (roda `/qubit approve <id>`, que abre o MR; o merge segue sendo seu) e **Rework** (modal pede a nota e roda `/qubit rework <id> <nota>`).
 - Um job por vez: a fábrica usa o simulador. Uma segunda menção durante um job recebe "já tem um job rodando".
 
-Fora do spike: cancelar job, fila, mostrar `/qubit status`, continuar de verdade um job cortado por um restart. O log de eventos da fábrica está proposto em [`FACTORY-EVENTS.md`](FACTORY-EVENTS.md).
+Fora do spike: cancelar job, fila, mostrar `/qubit status`, continuar de verdade um job cortado por um restart. A motivação do log de eventos está em [`FACTORY-EVENTS.md`](FACTORY-EVENTS.md).
 
 ## Requisitos
 
@@ -108,6 +108,7 @@ src/push.ts       publica a branch do job (só avanço, só a branch do job)
 src/state.ts      RunStore: execuções em andamento em disco
 src/recovery.ts   retoma as threads pendentes na subida
 src/preflight.ts  avisa se o projeto nega git push ao agente
+src/events.ts     leitura incremental de events.jsonl (offset em bytes)
 src/jobs.ts       leitura de factory/jobs/<id>/job.json e descrição das mudanças
 src/runner.ts     Claude Agent SDK query() em modo restrito
 src/messages.ts   blocos do Slack (botões, modal) e escape

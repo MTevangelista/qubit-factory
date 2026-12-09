@@ -9,8 +9,9 @@ import {
   describeChange, listJobIds, readJob, signature, REWORK_STATUSES, WAITING_STATUSES, statusLabel, type JobState,
 } from "./jobs.js";
 import { runQubit, type RunResult } from "./runner.js";
-import { actionButtons, reworkModal, safe } from "./messages.js";
+import { actionButtons, reworkModal, safe, truncate } from "./messages.js";
 import { RunStore } from "./state.js";
+import { describeEvent, eventLogSize, hasEventLog, readNewEvents } from "./events.js";
 import { syncJobBranch } from "./push.js";
 import { randomUUID } from "node:crypto";
 
@@ -37,6 +38,10 @@ export function createApp(cfg: Config, run: Run = runQubit, store: RunStore = ne
     let jobId = knownJobId;
     let prev: JobState | null = jobId ? readJob(cfg.repo, jobId) : null;
     let ticking = false;
+    // Log de eventos da fábrica: leitura incremental. Job que já tem log começa do fim (sem reler o histórico);
+    // job novo começa do zero. Sem log (job antigo), cai no polling do job.json.
+    let logOffset = knownJobId ? eventLogSize(cfg.repo, knownJobId) : 0;
+    let logMode = knownJobId ? hasEventLog(cfg.repo, knownJobId) : false;
 
     // O agente não pode dar `git push` (deny do projeto); o bot publica a branch do job por ele.
     const publish = async (job: JobState): Promise<void> => {
@@ -60,6 +65,17 @@ export function createApp(cfg: Config, run: Run = runQubit, store: RunStore = ne
         if (!jobId) return;
         const cur = readJob(cfg.repo, jobId);
         if (cur) await publish(cur);
+        if (!logMode && hasEventLog(cfg.repo, jobId)) logMode = true; // o log apareceu: passa a valer só ele
+        if (logMode) {
+          const r = readNewEvents(cfg.repo, jobId, logOffset);
+          logOffset = r.offset;
+          if (r.events.length) {
+            const lines = r.events.map((e) => `\`${jobId}\` · ${safe(describeEvent(e), 300)}`);
+            await post(client, channel, thread_ts, truncate(lines.join("\n"))); // cada linha já foi escapada por safe()
+          }
+          if (cur) prev = cur;
+          return;
+        }
         if (cur && (!prev || signature(prev) !== signature(cur))) {
           const text = describeChange(prev, cur);
           prev = cur;

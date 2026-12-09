@@ -1,6 +1,6 @@
-# Proposta: log de eventos JSONL por job
+# Log de eventos JSONL por job
 
-Para a **pessoa aplicar**. O spike não altera `plugins/qubit/`, `.claude/` nem `factory/config.sh`.
+> **Implementado.** O contrato vigente está em `factory/README.md` ("Log de eventos"), o helper em `plugins/qubit/scripts/factory-event.sh` e a leitura no bot em `src/events.ts`. Este arquivo guarda a motivação e a proposta original; onde divergir, vale o `factory/README.md` (por exemplo, o helper valida `phase`/`status` e o job-id).
 
 ## Por que
 
