@@ -23,6 +23,16 @@ Regras gerais:
    - `INFO`: guarde `$BASE` (linha `base:`), `$WTROOT` (`worktrees:`), `$PROFILE` (`profile_md:`), `$GATES` (`gates:`) e `$JIRA_MR_STATUS` (`jira_mr_status:`, pode vir vazio). Não invente esses valores. O script de limpeza é `$CLEANUP` = `$FACTORY_HOME/scripts/factory-cleanup.sh`.
 - Responda ao usuário em português.
 
+## Log de eventos (`events.jsonl`)
+A cada transição, além de atualizar o `job.json`, acrescente uma linha ao log do job com `$EVENT` = `bash "$FACTORY_HOME/scripts/factory-event.sh" "$REPO"` (um único helper; não escreva o arquivo de outro jeito):
+
+`$EVENT <job-id> <phase> <status> "<resumo de uma linha>"`
+
+- `phase`: `init`, `spec`, `build`, `gates`, `review`, `approve`, `mr`, `learn`, `cleanup`. `status`: `started`, `passed`, `failed`, `waiting` (espera a pessoa), `done`, `error`.
+- O resumo é texto puro, uma linha, sem segredos nem trechos de log. Use o que você já tem (primeira linha do arquivo, linha do relatório); não leia arquivos só para isso.
+- O helper nunca falha o job (erro vira aviso). Não é chamada de agente: não entra em `events` do `job.json` nem conta em `max_agent_calls`.
+- Quem lê o log (bot do Slack, dashboard) faz só `tail` do arquivo. O formato está em `factory/README.md`.
+
 ## Antes de começar: modelo da sessão
 Você, orquestrador, roda no modelo **da sessão**, não num modelo fixo. O seu trabalho é disparar agentes, ler primeiras linhas e atualizar `job.json`: isso não precisa de Opus 5.5. Medição real de um fluxo equivalente (geração anterior de modelos): US$ 2,65 com orquestrador em Haiku contra US$ 43,68 em Opus.
 Se a sessão estiver em Opus, avise em uma linha antes do INIT: "a sessão está em Opus; troque para Sonnet 5.5 (ou Haiku 5.5) e rode de novo para cortar o custo do orquestrador". Continue se a pessoa mandar seguir. Os subagentes têm `model` (ID exato da versão 5.5) e `effort` fixos no frontmatter, então o custo deles não muda com a sessão.
@@ -74,7 +84,7 @@ O seu contexto precisa durar o job inteiro, com várias rodadas. Por isso:
 }
 ```
 
-`mr` guarda a URL do MR depois de aberto. `jira` guarda a chave do card (ex.: `ABC-123`), vazia se o job não veio do Jira. `merged` é o status final, gravado pela LIMPEZA. Atualize `job.json` a cada transição. Cada chamada de agente vira um item em `events`. **Se `len(events) >= max_agent_calls`, pare**: status `needs-human`, motivo em `decision.md` escrito por você (primeira linha `ESCALATE`).
+`mr` guarda a URL do MR depois de aberto. `jira` guarda a chave do card (ex.: `ABC-123`), vazia se o job não veio do Jira. `merged` é o status final, gravado pela LIMPEZA. Atualize `job.json` a cada transição. Cada chamada de agente vira um item em `events`. **Se `len(events) >= max_agent_calls`, pare**: status `needs-human`, motivo em `decision.md` escrito por você (primeira linha `ESCALATE`) e evento `$EVENT <id> approve error "max_agent_calls atingido"`.
 
 ## Init
 `/qubit init [perfil]` prepara o projeto atual para a fábrica. Não cria job nem worktree.
@@ -109,19 +119,22 @@ Push: sempre com remoto e branch explícitos (`git -C "$WT" push origin "$BRANCH
 3. Crie o worktree já na branch do job: `git worktree add -b "$BRANCH" "$WTROOT/<id>" "$BASE"`.
 4. Publique a branch logo depois de criá-la: `git -C "$WT" push -u origin "$BRANCH"`. Se o push falhar (sem remoto `origin`, sem permissão, sem rede), pare com status `needs-human` e mostre o erro: sem remoto não há MR.
 5. Rode `bash "$GATES" baseline "$WT"` e guarde a saída em `baseline.md`. Isso registra o que já estava quebrado antes do job; o builder e os gates só respondem pelo que ele mudou.
+6. Evento: `$EVENT <id> init done "branch $BRANCH publicada"`. Se o INIT parar em `needs-human` (push falhou), `$EVENT <id> init error "<motivo>"`.
 
 ### 2. SPEC
 Spawne `spec-writer` (`claude-opus-5-5`). Entrada: descrição, tipo, caminho do job, `$WT`, `$PROFILE`. Saída: `spec.md`.
+Eventos: `$EVENT <id> spec started "spec-writer"` ao disparar e, ao receber o relatório, `spec done` (ou `spec error` com as dúvidas bloqueantes, junto do `needs-human`).
 O spec deve ter critérios de aceitação numerados e verificáveis (`AC-1`, `AC-2`...). Se o relatório vier com `resultado: BLOQUEADO` (seção `## Dúvidas bloqueantes` não vazia), pare com status `needs-human` e mostre as dúvidas do relatório ao usuário. Não leia o spec para isso.
 
 ### 3. BUILD
 Spawne `builder` (`claude-opus-5-5`) com `cwd` = `$WT`. Entrada: `spec.md`, `lessons.md`, `baseline.md`, `$PROFILE`, e na rodada > 1 os arquivos de `round-<n-1>/` e `gates.md`. Além do padrão, passe `$BRANCH`. Saída: commits em `$BRANCH`, **cada um já publicado** (o builder faz `git push origin "$BRANCH"` depois de cada commit), e `build.md`.
+Evento: `$EVENT <id> build started "rodada <n>"` ao começar cada rodada (no retrabalho por `rework`, `"rework: <nota curta>"`).
 Na rodada de retrabalho, **retome o mesmo builder** (SendMessage) em vez de criar outro.
 
 ### 4. GATES (determinístico, sem LLM)
 Rode `bash "$GATES" run "$WT" > "$JOB/round-<n>/gates.md" 2>&1` (em background se puder passar de 10 min) e leia só `head -1` (`GATES: PASS` ou `GATES: FAIL`).
-- `FAIL`: não gaste revisores. Conte como rodada e volte ao BUILD com o `gates.md`.
-- `PASS`: siga para REVIEW.
+- `FAIL`: não gaste revisores. Conte como rodada e volte ao BUILD com o `gates.md`. Evento: `$EVENT <id> gates failed "rodada <n>: <primeira linha do gates.md>"`.
+- `PASS`: siga para REVIEW. Evento: `$EVENT <id> gates passed "rodada <n>"`.
 
 ### 5. REVIEW
 Decida os revisores. Para saber se o diff toca interface, rode `bash "$GATES" ui "$WT" | head -1` (`UI: yes` ou `UI: no`); quais arquivos contam como interface é definido pelo perfil, não por você.
@@ -136,6 +149,7 @@ Decida os revisores. Para saber se o diff toca interface, rode `bash "$GATES" ui
 
 Grave a lista em `job.json.reviewers`. Spawne todos **em paralelo**, cada um com `$PROFILE` na entrada e escrevendo `round-<n>/review-<nome>.md`.
 Os revisores **não leem `build.md`**: eles verificam o diff e rodam o código por conta própria.
+Eventos: `$EVENT <id> review started "<lista de revisores>"` ao disparar e, para cada revisor, quando o arquivo estiver válido, `$EVENT <id> review passed|failed "<revisor>: PASS|CHANGES"` (`passed` para `VERDICT: PASS`, `failed` para `CHANGES`). Revisor que falhou duas vezes: `review error "<revisor>: sem veredito"`.
 
 **Resiliência:** a rodada só está completa quando todos os arquivos da lista existem e começam com `VERDICT: PASS` ou `VERDICT: CHANGES` (confira com `head -1`, não lendo o arquivo). Arquivo ausente ou malformado: reexecute aquele revisor **uma vez**. Se falhar de novo, status `needs-human`.
 
@@ -147,8 +161,8 @@ Os revisores **não leem `build.md`**: eles verificam o diff e rodam o código p
 ### 7. APPROVE
 Spawne `approver` (`claude-opus-5-5`). Entrada: `spec.md`, todos os `round-*/`, `baseline.md`, `$PROFILE`. Saída: `decision.md`, primeira linha `APPROVE` ou `ESCALATE` (leia com `head -1`).
 Antes de aceitar `APPROVE`, rode os gates **de novo** no estado final (`> "$JOB/final-gates.md"`, só `head -1`). Se `FAIL`, trate como `ESCALATE`.
-- `APPROVE` com gates finais `PASS`: grave `status` = `approving` e **pare**. Não abra o MR. Mostre ao usuário a linha de resumo do `decision.md` e diga: "Aprovado pelo approver. Para abrir o MR, rode `/qubit approve <id>`." O MR só nasce com esse comando.
-- `ESCALATE` (ou gates finais `FAIL`): status `needs-human`. Mostre ao usuário só a seção `## Motivo` (`sed -n '/^## Motivo/,$p'`).
+- `APPROVE` com gates finais `PASS`: evento `$EVENT <id> approve waiting "APPROVE; aguardando /qubit approve <id>"`; grave `status` = `approving` e **pare**. Não abra o MR. Mostre ao usuário a linha de resumo do `decision.md` e diga: "Aprovado pelo approver. Para abrir o MR, rode `/qubit approve <id>`." O MR só nasce com esse comando.
+- `ESCALATE` (ou gates finais `FAIL`): evento `$EVENT <id> approve error "ESCALATE"` (ou `"gates finais falharam"`); status `needs-human`. Mostre ao usuário só a seção `## Motivo` (`sed -n '/^## Motivo/,$p'`).
 
 ### 8. MR (só com `/qubit approve <id>`, nunca automático)
 Esta etapa roda **somente** quando a pessoa manda `/qubit approve <id>` num job em `approving` (ou `needs-human`, para retomar um MR que não abriu). Ao receber o comando, confira `job.json.status` e siga. Não entre nesta etapa logo depois do approver, mesmo com `APPROVE`.
@@ -163,8 +177,8 @@ Você abre o MR de `$BRANCH` para `$BASE`. Você **não faz merge**, nem local n
    - GitHub: `gh pr create --base "$BASE" --head "$BRANCH" --title "<título>" --body-file "$JOB/mr-body.md"`.
    - GitLab: `glab mr create --source-branch "$BRANCH" --target-branch "$BASE" --title "<título>" --description "$(cat "$JOB/mr-body.md")" --yes`.
    - Sem a CLI do host: use a ferramenta de criar MR/PR desse host que estiver na sua lista de ferramentas (MCP), com os mesmos título, corpo, origem e destino.
-   - Sem nenhuma das duas, ou se a criação falhar: status `needs-human`. Mostre o erro e diga à pessoa que a branch já está publicada e que basta abrir o MR à mão (título e `mr-body.md` prontos) ou instalar a CLI e rodar `/qubit approve <id>`.
-6. **Sucesso:** grave a URL em `job.json.mr`, status `mr-open`, mostre a URL ao usuário, remova o worktree (`git worktree remove "$WT"`; a branch continua local e no remoto) e marque `- [x]` no backlog se veio de `next`.
+   - Sem nenhuma das duas, ou se a criação falhar: evento `$EVENT <id> mr error "<motivo curto>"`; status `needs-human`. Mostre o erro e diga à pessoa que a branch já está publicada e que basta abrir o MR à mão (título e `mr-body.md` prontos) ou instalar a CLI e rodar `/qubit approve <id>`.
+6. **Sucesso:** evento `$EVENT <id> mr done "<URL do MR>"`; grave a URL em `job.json.mr`, status `mr-open`, mostre a URL ao usuário, remova o worktree (`git worktree remove "$WT"`; a branch continua local e no remoto) e marque `- [x]` no backlog se veio de `next`.
 7. **Card do Jira** (só se `job.json.jira` e `$JIRA_MR_STATUS` estiverem preenchidos): mova o card para o status `$JIRA_MR_STATUS` com a ferramenta do Jira da sua lista (Atlassian MCP):
    - `getTransitionsForJiraIssue` no card; escolha a transição cujo destino (`to.name`) ou nome é igual a `$JIRA_MR_STATUS`, sem diferenciar maiúsculas e espaços nas pontas. Se o card já estiver nesse status, não faça nada.
    - `transitionJiraIssue` com o id dessa transição.
@@ -175,7 +189,7 @@ Você abre o MR de `$BRANCH` para `$BASE`. Você **não faz merge**, nem local n
 Review, CI e merge do MR acontecem no remoto e são de uma pessoa. Mudança pedida no review volta pela fábrica com `/qubit rework <id> <nota>`. Depois do merge, o lixo do job sai na LIMPEZA.
 
 ### 9. APRENDER
-Depois de `mr-open`, `needs-human` ou `approving` (job parado aguardando a pessoa), **não leia** os reviews você mesmo. Spawne `learner` (`claude-sonnet-5-5`, só leitura) com o caminho do job, de `factory/jobs/` e de `factory/lessons.md`. Registre a chamada em `events`; ela roda mesmo com `max_agent_calls` atingido.
+Depois de `mr-open`, `needs-human` ou `approving` (job parado aguardando a pessoa), **não leia** os reviews você mesmo. Spawne `learner` (`claude-sonnet-5-5`, só leitura) com o caminho do job, de `factory/jobs/` e de `factory/lessons.md`. Registre a chamada em `events`; ela roda mesmo com `max_agent_calls` atingido. Evento: `$EVENT <id> learn done "<NENHUMA | n lições>"`.
 - `resultado: NENHUMA`: nada a fazer.
 - `resultado: LICOES`: acrescente ao fim de `factory/lessons.md`, na raiz do repo, cada linha do relatório que começa com `- `, como veio (`printf '%s\n' '<linha>' >> factory/lessons.md`).
 
@@ -183,7 +197,7 @@ Depois de `mr-open`, `needs-human` ou `approving` (job parado aguardando a pesso
 A fábrica não sabe sozinha quando o MR foi mergeado. Ela confere em dois momentos: no `/qubit cleanup [id]` e na **varredura de limpeza**, no começo de `/qubit <desc>` e `/qubit next`.
 1. **Quais jobs:** com `id`, só ele; sem `id` (ou na varredura), `bash "$CLEANUP" pending "$REPO"` lista os jobs em `mr-open`, um por linha.
 2. **Para cada job:** `bash "$CLEANUP" job "$REPO" <id> > "$JOB/cleanup.md" 2>&1` e leia só `head -1`. O script confirma o merge (CLI do host ou `git`) e só então apaga o worktree, a branch local, a branch remota (nunca a base) e os caches do perfil fora do worktree (no `ios`, o DerivedData do worktree). A pasta do job fica, como histórico.
-   - `CLEANUP: DONE`: status `merged` em `job.json`.
+   - `CLEANUP: DONE`: status `merged` em `job.json`; evento `$EVENT <id> cleanup done "branch e worktree removidos"`.
    - `CLEANUP: PENDING`: MR ainda aberto ou merge não confirmado. Se o host não tem CLI mas você tem a ferramenta MCP do host (ex.: `get_merge_request` do GitLab), confira o estado do MR por ela; se estiver mergeado, rode de novo com `--assume-merged`. Nunca passe `--assume-merged` sem essa confirmação.
    - `CLEANUP: CLOSED`: MR fechado sem merge. Não apague nada; avise o usuário (o job foi abandonado?).
    - `CLEANUP: ERRO`: mostre `cleanup.md` ao usuário (ex.: worktree com mudanças não commitadas). Nada foi apagado.

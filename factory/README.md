@@ -81,7 +81,29 @@ INIT (worktree + push da branch + baseline) -> SPEC -> BUILD -> GATES --FAIL--> 
 - **Memória:** achados repetidos em 2+ jobs viram linha em `lessons.md` (o `learner` propõe, o orquestrador grava).
 - **Autoteste:** `bash plugins/qubit/scripts/factory-selftest.sh` valida agentes, perfis, formatos de veredito, hook e gates sem gastar nenhuma chamada de LLM. Rode depois de mexer em qualquer prompt.
 - **Estado:** `factory/jobs/` é local e ignorado pelo git; worktrees ficam em `../<repo>-factory/`.
+- **Log de eventos:** cada job grava `factory/jobs/<id>/events.jsonl`, um JSON por linha, só append, escrito pelo orquestrador via `plugins/qubit/scripts/factory-event.sh` a cada transição (init, spec, build, gates, cada revisor, approver, MR, aprendizado, limpeza, falhas e escalações). Veja [Log de eventos](#log-de-eventos).
 - **Plugin:** o código da fábrica fica em `plugins/qubit/`; o projeto guarda só `factory/` e a seção do `CLAUDE.md`. Para outro projeto: instale o plugin e rode `/qubit init` (detalhes no `README.md` da raiz).
+
+## Log de eventos
+
+`factory/jobs/<id>/events.jsonl` é o histórico do job para quem acompanha de fora (o bot do Slack em `tools/slack-bot/`, um painel). `job.json` guarda só o estado atual; o log guarda a sequência.
+
+```json
+{"job":"003-login","phase":"gates","status":"failed","summary":"rodada 1: GATES: FAIL","ts":"2026-12-09T14:20:11Z"}
+```
+
+| Campo | Valores |
+|---|---|
+| `job` | id do job (`NNN-slug`) |
+| `phase` | `init`, `spec`, `build`, `gates`, `review`, `approve`, `mr`, `learn`, `cleanup` |
+| `status` | `started`, `passed`, `failed`, `waiting` (espera a pessoa), `done`, `error` |
+| `summary` | uma linha, texto puro, até 200 caracteres, sem segredos. Texto de agente: quem consome o trata como não confiável |
+| `ts` | ISO-8601 UTC, com `Z` |
+
+- Quem escreve: só o orquestrador, com `bash plugins/qubit/scripts/factory-event.sh <repo> <job-id> <phase> <status> "<resumo>"`. O helper valida `phase` e `status`, tira quebras de linha e grava a linha numa única escrita `O_APPEND`. Nunca falha o job: erro vira aviso no stderr.
+- Quem lê: faz `tail` do arquivo (guarde o offset em bytes). Jobs anteriores ao log não têm o arquivo; leia `job.json` para eles.
+- O arquivo fica com o job (local e ignorado pelo git) e sobrevive ao `/qubit cleanup`.
+- Não é chamada de agente: não entra em `events` do `job.json` nem em `max_agent_calls`.
 
 ## Limites conhecidos
 
