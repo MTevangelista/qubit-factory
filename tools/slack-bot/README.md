@@ -71,7 +71,8 @@ npm start
 | `APPROVER_USER_IDS` | não | quem pode clicar Aprovar/Rework. Vazio: os mesmos de `ALLOWED_USER_IDS` |
 | `FACTORY_REPO` | não | raiz do repo com `factory/`. Padrão: dois níveis acima do bot |
 | `QUBIT_MODEL` | não | modelo do orquestrador. Padrão `claude-sonnet-5-5` (o que `factory/README.md` recomenda) |
-| `QUBIT_ALLOWED_TOOLS` | não | substitui a lista de ferramentas liberadas (veja Segurança) |
+| `QUBIT_PLUGIN_DIR` | não | pasta(s) do plugin da fábrica, separadas por vírgula, quando ela não está em `plugins/qubit` do repo (ex.: instalada como plugin). Carregada no SDK e liberada para leitura e scripts |
+| `QUBIT_EXTRA_TOOLS` | não | ferramentas extras liberadas por nome exato, separadas por vírgula (ex.: as do Atlassian MCP para mover o card do Jira) |
 | `POLL_INTERVAL_SECONDS` | não | intervalo de leitura do estado do job (padrão 5) |
 | `STATE_FILE` | não | onde guardar as execuções em andamento (padrão `.state/runs.json`) |
 
@@ -84,14 +85,20 @@ Teste: no canal permitido, `@qubit --bug o login crasha com senha vazia`. O bot 
 - **Allowlist fail-closed**: pedir job exige usuário **e** canal da lista. Quem não está na lista não recebe resposta (só um `warn` no log). Os botões e o modal checam de novo, a cada clique, o usuário e o canal.
 - **Texto do Slack é não confiável**: o parser (`src/mention.ts`) remove menções e `<!channel>`, decodifica e limpa entidades, tira caracteres de controle e invisíveis, junta tudo numa linha e limita o tamanho. Rejeita texto que começa com `/`, flags que não sejam `--bug|--refactor|--feature` e as palavras `approve`, `rework`, `cleanup`, `init`, `next`, `status` no início, para o texto não virar outro comando da skill. Isso reduz o risco, não elimina: a descrição vira instrução para um agente. Por isso a camada abaixo importa.
 - **Aprovar e Rework** só aceitam `job-id` no formato da fábrica (`NNN-slug`) que existe em `factory/jobs/` e está num estado compatível. O `job-id` nunca vem do texto livre do usuário.
-- **Modo de permissão restrito**: o Agent SDK roda com `permissionMode: "dontAsk"` e uma lista fechada (`allowedTools`, em `src/config.ts`): leitura/edição, `Agent`, `Skill`, `git`, `gh`/`glab`, `xcodebuild`, `swift` e utilitários de shell. O que não está na lista é **negado** (nada de prompt, ninguém responde num bot) e aparece na thread como "N ações negadas". Nunca há `bypassPermissions`. `WebFetch`, `WebSearch`, `sudo`, `curl`, `wget`, `rm -rf` e force push estão em `disallowedTools`.
+- **Política de permissão própria (`src/policy.ts`)**: o Agent SDK roda em `permissionMode: "default"` com `canUseTool`, sem `bypassPermissions`. Nenhuma chamada é aprovada por prompt (não há quem responda); cada uma passa pela política, que olha a **estrutura** do comando, não prefixos:
+  - **Arquivos**: ler e escrever só dentro do repo e da pasta de worktrees (`<repo>-factory`), mais leitura do plugin da fábrica. Escrita nunca em `.git/`, `.claude/`, `plugins/qubit/` nem, dentro de um worktree de job, em `CLAUDE.md`, `factory/config.sh`, `factory/profiles/`, `factory/lessons.md`. Segredos (`.env`, `*.pem`, `id_rsa`, `.netrc`...) não são lidos.
+  - **Bash**: um parser de shell (`src/shell.ts`) quebra o comando em comandos simples, entra em `$(...)`, resolve as atribuições do próprio comando e confere cada um contra uma lista fechada de programas. Negado sem análise: crase, `<(`, `$((`, subshell, heredoc com expansão, aspas abertas, variável desconhecida onde o valor importa (programa, script, caminho de escrita, branch).
+  - **git**: sem `-c`, `reset`, `clean`, `rebase`, `stash`, apagar branch nem `config` de escrita. `git push` só com remoto e branch explícitos, **só `feat|fix|refactor/<job-id>`**, nunca force, delete, `--all`, `--mirror`, tags nem a base.
+  - **bash**: só `factory-*.sh` das pastas `scripts/` do plugin, sem opções (nada de `-c`). Sem `python3`, `node`, `curl`, `wget`, `sudo`, `ssh`. `gh` e `glab` só para criar e ler PR/MR, nunca merge.
+  - **Negado volta ao agente com o motivo** (ex.: "use o caminho absoluto literal"), e aparece na thread como "N ação(ões) negada(s)".
+  - **Por que não `dontAsk` com lista de prefixos**: o primeiro comando da skill (`FACTORY_HOME="$(...)"; bash "$FACTORY_HOME/..."`) não casa com nenhum prefixo, e liberar `bash:*` não restringe nada. **Por que não o modo `auto`**: é um classificador de modelo, não determinístico, não testável e dependente do plano. **Por que não só ajustar a skill**: ela foi ajustada (caminhos literais, que também é o certo, já que cada chamada Bash é um shell novo), mas o modelo compõe comandos como quiser; a política é a barreira.
 - **Guarda da fábrica**: o SDK carrega `.claude/settings.json` (`settingSources: ["project","local"]`), então o hook `guard.sh` continua valendo.
 - **Tokens**: só no `.env`, que está ignorado pelo git. Nada é logado.
 - **Mensagens**: tudo que vem do agente ou de arquivo é escapado antes de entrar no mrkdwn, sem menções nem links forjados.
 
 ### Limitações que você precisa saber
 
-1. **`Bash(bash:*)` é largo.** A fábrica precisa rodar scripts (`bash plugins/qubit/scripts/...`), mas liberar `bash:*` deixa o agente rodar qualquer coisa por ele. O spike aceita isso porque a guarda e o allowlist limitam quem chama. Para endurecer, use `QUBIT_ALLOWED_TOOLS` com padrões exatos (`Bash(bash plugins/qubit/scripts/factory-gates.sh:*)`, etc.) e veja na thread o que for negado.
+1. **A política é heurística, não um sandbox.** Ela barra o que consegue entender e nega o resto, mas `swift test` e `xcodebuild test` executam código do projeto, e um agente pode escrever código no worktree e rodá-lo por aí. A guarda da fábrica (`guard.sh`) e a allowlist de quem chama continuam sendo camadas necessárias; para isolamento de verdade, rode o bot num usuário sem acesso a segredos.
 2. **`.claude/settings.json` nega `Bash(git push:*)` ao agente.** Uma regra de `deny` vence qualquer `allow`, mesmo no bot, e o spike não altera `.claude/`. O efeito é menor do que parece: o orquestrador publica com `git -C "$WT" push ...`, que essa regra não pega (ela casa pelo prefixo `git push`); quem esbarra nela é o `builder`, que faz `git push origin "$BRANCH"`. Para não depender disso, **o próprio bot publica a branch do job** (`src/push.ts`): a cada leitura do estado, se o worktree do job tem commits que o remoto não tem, ele roda `git push origin refs/heads/<branch>:refs/heads/<branch>` e avisa na thread. Garantias iguais às da guarda da fábrica: só a branch `feat|fix|refactor/<job-id>` conferida contra o job, só avanço (nunca force; remoto divergente vira erro no log), nunca a base, sem shell. Na subida o bot também avisa se achar a regra de deny nos settings. Para o builder publicar sozinho, uma pessoa pode remover o `deny` de `git push` do `.claude/settings.json` (a `guard.sh` já bloqueia force push e push na base).
 3. **Reinício no meio de um job.** As execuções em andamento ficam em `.state/runs.json` (ignorado pelo git; caminho em `STATE_FILE`). Quando o bot sobe, ele volta a cada thread pendente e diz em que pé o job está: se terminou esperando você (`approving`/`needs-human`), reposta os botões; se já abriu o MR, mostra o link; se foi cortado no meio de uma fase, avisa que a execução foi interrompida (o processo do agente morre junto com o bot e a fábrica não tem comando de "continuar"). Os botões de mensagens antigas continuam funcionando depois do restart, porque o estado vem do `job.json` e não da memória do bot. Quem for reiniciar o bot com um job rodando perde esse job, então espere terminar.
 4. Jobs de horas ocupam o processo todo, e o bot atende um por vez.
@@ -101,7 +108,9 @@ Teste: no canal permitido, `@qubit --bug o login crasha com senha vazia`. O bot 
 ```
 src/index.ts      sobe o app (dotenv + Socket Mode)
 src/app.ts        handlers: app_mention, botões, modal; um job por vez; watcher de fase
-src/config.ts     env, allowlists, lista de ferramentas do agente
+src/config.ts     env, allowlists, contexto da política
+src/policy.ts     política de permissão do agente (canUseTool)
+src/shell.ts      parser de shell usado pela política
 src/allowlist.ts  isAllowed / isApprover (fail-closed)
 src/mention.ts    parser e saneamento do texto, validação de job-id, prompts
 src/push.ts       publica a branch do job (só avanço, só a branch do job)
@@ -119,10 +128,12 @@ test/             node:test, sem Slack
 
 Testado (`npm test`, `npm run typecheck`, `npm run build`): parser da menção (flags, links, `<!channel>`, controles, tamanho, palavras reservadas), validação de `job-id`, allowlist (fail-closed, aprovadores), `loadConfig` (recusa subir sem allowlist ou com token no formato errado), leitura e descrição do estado do job a partir de arquivos de exemplo, push da branch do job contra um remoto git real (publica, não repete, recusa a base e branch errada, não força), `RunStore` e a mensagem de retomada por estado do job.
 
+**Validado fora do Slack, com o `runQubit` do bot e a mesma política:** um job `/qubit` trivial num projeto Swift de rascunho, até o veredito do approver (`approving`): spec, build, gates, 3 revisores e approver, ~6 min e ~US$ 1,80. A política negou 12 chamadas durante o job (loops `for`, caminhos relativos depois de `cd`, `sed -i`, `rm` fora do repo, `git worktree remove --force`) e o agente seguiu com comandos aceitáveis a partir do motivo devolvido. Um bug apareceu e foi corrigido: argumentos do script (`--force` do contador de agentes) eram tratados como opções do `bash`.
+
 **Não testado** (precisa de Slack real, Claude autenticado e um job de verdade):
 
 - conexão Socket Mode, recebimento de `app_mention`, posts na thread;
 - botões, `chat.update`, modal e `views.open`/submissão;
-- a chamada real ao Agent SDK: se `/qubit` é resolvido como skill com `skills: "all"` + `settingSources`, o comportamento do modo `dontAsk` com a lista de ferramentas e o que ele nega num job completo;
+- a chamada real ao Agent SDK a partir de uma mensagem do Slack (o `runQubit` foi validado sem Slack, acima);
 - o formato real do `job.json` em jobs longos e o impacto do polling;
 - `createApp` na máquina em que foi escrito: o teste foi **pulado** porque lá o Node é 23.4 (abaixo de 22.19, exigido pelo undici do Bolt). Rode `npm test` no Node 22+ para ele executar.

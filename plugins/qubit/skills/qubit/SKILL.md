@@ -9,6 +9,7 @@ Você (a sessão que recebeu `/qubit`) é o **orquestrador**. Você spawna os su
 
 Regras gerais:
 
+- **Cada chamada Bash é um shell novo.** `$REPO`, `$WT`, `$JOB`, `$FACTORY_HOME`, `$GATES`, `$EVENT` e `$CALL` são só notação deste texto, não variáveis de shell que persistam. Nos comandos, escreva o **caminho absoluto literal** (ou atribua na mesma chamada: `WT=/abs/wt; git -C "$WT" ...`). Isso também é o que permite à permissão do bot (e a qualquer política de allowlist) conferir o comando antes de rodar.
 - Estado vive em arquivos em `factory/jobs/<job-id>/`, nunca na conversa. Passe aos agentes **caminhos**, não resumos.
 - Raiz do repo = `$REPO`. Pasta do job = `$REPO/factory/jobs/<job-id>` (`$JOB`). Worktree do job = `$WTROOT/<job-id>` (`$WT`). Branch do job = `$BRANCH` (veja **Branch do job**). O código do job só muda dentro de `$WT`; na raiz do repo você só escreve em `factory/`.
 - Leia `factory/config.sh` (limites, comandos e `FACTORY_PROFILE`) antes de começar. Você não lê o perfil nem `lessons.md`: eles são para os agentes.
@@ -17,7 +18,7 @@ Regras gerais:
 - Os agentes têm nomes curtos (`builder`, `reviewer-code`...). Instalada como plugin, a fábrica os expõe como `qubit:builder` etc. Use o nome que aparecer na sua lista de agentes.
 
 ## Antes de qualquer comando: localizar a fábrica
-1. `$FACTORY_HOME` = raiz da fábrica, duas pastas acima do diretório desta skill (o "Base directory" que o Claude Code mostra ao carregá-la). Resolva links: `FACTORY_HOME="$(cd -P "<base directory>" && cd ../.. && pwd)"`.
+1. `$FACTORY_HOME` = raiz da fábrica, duas pastas acima do diretório desta skill (o "Base directory" que o Claude Code mostra ao carregá-la). Calcule o caminho absoluto uma vez e **use-o literal** nos comandos (`bash <FACTORY_HOME>/scripts/factory-gates.sh ...`); se o diretório da skill for um link simbólico, confira o destino com `cd -P` antes, em chamada própria.
 2. Exceto em `/qubit init`, rode `bash "$FACTORY_HOME/scripts/factory-gates.sh" info "$REPO"`.
    - `INFO: ERRO`: mostre as linhas ao usuário e pare. Se faltar `factory/config.sh`, sugira `/qubit init`.
    - `INFO`: guarde `$BASE` (linha `base:`), `$WTROOT` (`worktrees:`), `$PROFILE` (`profile_md:`), `$GATES` (`gates:`) e `$JIRA_MR_STATUS` (`jira_mr_status:`, pode vir vazio). Não invente esses valores. O script de limpeza é `$CLEANUP` = `$FACTORY_HOME/scripts/factory-cleanup.sh`.

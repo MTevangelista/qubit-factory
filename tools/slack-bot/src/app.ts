@@ -91,7 +91,7 @@ export function createApp(cfg: Config, run: Run = runQubit, store: RunStore = ne
     const timer = setInterval(() => void tick(), cfg.pollMs);
     let result: RunResult;
     try {
-      result = await run(prompt, { repo: cfg.repo, allowedTools: cfg.allowedTools, model: cfg.model });
+      result = await run(prompt, { repo: cfg.repo, policy: cfg.policy, model: cfg.model });
     } finally {
       clearInterval(timer);
     }
@@ -101,9 +101,9 @@ export function createApp(cfg: Config, run: Run = runQubit, store: RunStore = ne
     const lines = [result.ok ? "Terminei a execução." : "A execução terminou com erro."];
     if (job) lines.push(`Job \`${job.id}\`: ${statusLabel(job.status)}${job.mr ? ` · MR: ${safe(job.mr, 300)}` : ""}`);
     lines.push(safe(result.text, 2000));
-    if (result.denials.length) {
-      const uniq = [...new Set(result.denials)].join(", ");
-      lines.push(`_${result.denials.length} ação(ões) negada(s) pelo modo restrito (${safe(uniq, 200)}). Se travou o job, ajuste QUBIT_ALLOWED_TOOLS._`);
+    const denied = [...new Set([...result.policyDenials, ...result.denials])];
+    if (denied.length) {
+      lines.push(`_${denied.length} ação(ões) negada(s) pela política do bot: ${safe(denied.slice(0, 3).join(" | "), 400)}_`);
     }
     const waiting = job && WAITING_STATUSES.has(job.status);
     const text = lines.join("\n");
