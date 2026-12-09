@@ -240,6 +240,9 @@ Ajustar/Parar, persistência), adaptador do Claude Code com o SDK simulado (stre
 ponta a ponta, config e as defesas do servidor HTTP. Agilista: mapa evento→ação, idempotência (mesmo evento duas vezes e
 reinício com o estado salvo), card já no destino, job sem chave, falha do Jira virando aviso, detecção de merge com a CLI
 simulada, guard do MCP, runner isolado e replay ponta a ponta com o Jira fake.
+Fase 3: schema da proposta (válida e inválida), nada criado sem Criar, criação com o conteúdo editado, Story antes das Sub-Tasks com
+o pai certo, retomada sem duplicar (falha no meio, resposta perdida, reinício), guard recusando campo, projeto e ferramenta fora do
+aprovado, Descartar, Pedir outra versão, tarefa na fila com a chave, rotas HTTP e config.
 
 ## Como é feito
 
