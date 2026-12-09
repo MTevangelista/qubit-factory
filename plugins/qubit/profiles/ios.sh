@@ -10,7 +10,14 @@ FACTORY_UI_PATH_REGEX='\.(xcassets|storyboard|xib|strings|xcstrings)(/|$)'
 FACTORY_UI_CONTENT_REGEX='^[[:space:]]*import[[:space:]]+(SwiftUI|UIKit)'
 
 : "${FACTORY_DESTINATION:=platform=iOS Simulator,name=iPhone 16}"
-[[ -z "${FACTORY_LINT_CMD:-}" ]] && FACTORY_LINT_CMD="swiftlint lint --strict --quiet"
+# Lint só dos .swift do projeto: `swiftlint lint` puro varre tudo sob a pasta, inclusive `.build/` (SwiftPM),
+# `Pods/`, `Carthage/` e `DerivedData/`, e reprova por código gerado ou de terceiros. A lista vem do git
+# (versionados e novos não ignorados, como o gate de "há fonte?"), sem essas pastas; `--force-exclude` mantém
+# valendo o `excluded:` do .swiftlint.yml do projeto. Sem arquivos, o xargs do macOS não roda nada.
+if [[ -z "${FACTORY_LINT_CMD:-}" ]]; then
+  FACTORY_LINT_CMD="git ls-files -z --cached --others --exclude-standard -- '*.swift' ':(exclude,glob)**/.build/**' ':(exclude,glob)**/Pods/**' ':(exclude,glob)**/Carthage/**' ':(exclude,glob)**/DerivedData/**' ':!factory/jobs' | xargs -0 swiftlint lint --strict --quiet --force-exclude"
+  FACTORY_LINT_BIN="swiftlint"   # o gate confere este binário (o comando começa com git)
+fi
 if [[ -z "${FACTORY_FORMAT_CMD:-}" && -f .swift-format ]]; then
   FACTORY_FORMAT_CMD="swift-format lint --strict --recursive ."
 fi

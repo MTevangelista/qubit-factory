@@ -164,9 +164,9 @@ has_sources() {
 
 # Ferramenta opcional (lint, formato, tipos): sem comando ou sem binário, pula; com REQUIRE=1, falha.
 optional_tool() {
-  local label="$1" cmd="$2" bin
+  local label="$1" cmd="$2" bin="${3:-}"
   if [[ -z "$cmd" ]]; then skip "$label: não configurado"; return; fi
-  bin="$(first_bin "$cmd")"
+  [[ -z "$bin" ]] && bin="$(first_bin "$cmd")"   # $3: binário explícito, para comandos que não começam por ele
   if ! command -v "$bin" >/dev/null 2>&1; then
     if [[ "$FACTORY_REQUIRE_TOOLS" == "1" ]]; then fail "$label: \`$bin\` não instalado (FACTORY_REQUIRE_TOOLS=1)"
     else skip "$label: \`$bin\` não instalado"; fi
@@ -210,7 +210,7 @@ section "Lint, formato e tipos"
 if ! has_sources; then
   skip "nenhum arquivo-fonte ($FACTORY_SOURCE_EXTS) ainda"
 else
-  optional_tool "lint"    "${FACTORY_LINT_CMD:-}"
+  optional_tool "lint"    "${FACTORY_LINT_CMD:-}" "${FACTORY_LINT_BIN:-}"
   optional_tool "formato" "${FACTORY_FORMAT_CMD:-}"
   optional_tool "tipos"   "${FACTORY_TYPECHECK_CMD:-}"
 fi
