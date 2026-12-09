@@ -2,7 +2,7 @@
   "name": "qubit-painel",
   "version": "0.1.0",
   "private": true,
-  "description": "Fase 1 do painel de agentes: leitor local da software factory /qubit com um agente (Dev iOS).",
+  "description": "Painel de agentes (fases 1 a 4): leitor local da software factory /qubit com vários agentes Dev, agilista e coordenador.",
   "type": "module",
   "engines": { "node": ">=22.19" },
   "scripts": {

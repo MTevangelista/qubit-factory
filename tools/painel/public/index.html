@@ -8,19 +8,30 @@
 </head>
 <body>
 <div class="app">
-  <aside class="side" aria-label="Agente e fila">
+  <aside class="side" aria-label="Agentes e fila">
     <header class="agent">
-      <span class="avatar" aria-hidden="true">iOS</span>
-      <div><h1 id="agent-name">Dev iOS</h1><p id="agent-sub" class="muted">1 job por vez</p></div>
+      <span class="avatar" aria-hidden="true">Q</span>
+      <div><h1>Painel de agentes</h1><p id="agent-sub" class="muted">cada agente roda 1 job por vez</p></div>
     </header>
+    <nav id="agents" class="agents" aria-label="Agentes Dev"></nav>
+    <div class="board-link"><button type="button" id="open-board" class="item">Time: tarefas de todos os agentes</button></div>
     <div id="agilista" class="agilista" hidden></div>
     <form id="new-task" class="new">
-      <label for="desc" class="sr">Nova tarefa para o Dev iOS</label>
+      <label for="desc" id="desc-label" class="sr">Nova tarefa para o agente</label>
       <textarea id="desc" rows="3" maxlength="1500" placeholder="Descreva a tarefa (vira /qubit …). Ex.: --bug o login trava com senha vazia" required></textarea>
-      <button type="submit" class="primary">Enviar ao Dev iOS</button>
+      <button type="submit" class="primary" id="send-btn">Enviar ao agente</button>
       <p id="new-error" class="error" role="alert" hidden></p>
     </form>
-    <nav id="queue" aria-label="Fila do Dev iOS"></nav>
+    <nav id="queue" aria-label="Fila do agente"></nav>
+    <section id="missions-box" class="new">
+      <form id="new-mission">
+        <label for="mission-desc" class="sr">Nova iniciativa para o coordenador</label>
+        <textarea id="mission-desc" rows="3" maxlength="3000" placeholder="Descreva uma iniciativa; o coordenador propõe quem faz o quê (só enfileira depois do seu ok)" required></textarea>
+        <button type="submit">Pedir plano ao coordenador</button>
+        <p id="mission-error" class="error" role="alert" hidden></p>
+      </form>
+      <nav id="missions" aria-label="Iniciativas do coordenador"></nav>
+    </section>
     <section id="groups-box" class="new" hidden>
       <form id="new-group">
         <label for="initiative" class="sr">Nova iniciativa para o agilista</label>
@@ -38,7 +49,7 @@
 <dialog id="rework-dialog">
   <form method="dialog" id="rework-form">
     <h2>Pedir ajuste</h2>
-    <label for="note">O que o Dev iOS deve mudar?</label>
+    <label for="note">O que o agente deve mudar?</label>
     <textarea id="note" rows="4" maxlength="1000" required></textarea>
     <p id="rework-error" class="error" role="alert" hidden></p>
     <div class="row"><button type="button" id="rework-cancel">Cancelar</button><button type="submit" class="primary">Enviar ajuste</button></div>
@@ -47,7 +58,7 @@
 <dialog id="another-dialog">
   <form method="dialog" id="another-form">
     <h2>Pedir outra versão</h2>
-    <label for="another-note">O que o agilista deve mudar?</label>
+    <label for="another-note">O que deve mudar na nova versão?</label>
     <textarea id="another-note" rows="4" maxlength="1000" required></textarea>
     <p id="another-error" class="error" role="alert" hidden></p>
     <div class="row"><button type="button" id="another-cancel">Cancelar</button><button type="submit" class="primary">Pedir</button></div>

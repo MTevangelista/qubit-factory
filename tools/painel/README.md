@@ -1,23 +1,113 @@
-# Painel de agentes (fases 1, 2 e 3)
+# Painel de agentes (fases 1 a 4)
 
 Painel local, parecido com um chat de equipe, que **só lê e comanda a fábrica `/qubit`**: não reescreve nada dela.
 Na fase 1 existe um único agente, o **Dev iOS**, que recebe uma tarefa e roda `/qubit <descrição>` no repositório
 iOS configurado. Na **fase 2** entra o **agilista**, que move e comenta cards do Jira reagindo aos eventos da fábrica
 (seção [Agilista](#agilista-fase-2)). Na **fase 3** o agilista também **cria cards a partir da conversa, sempre com aprovação**
-(seção [Criação de cards](#criação-de-cards-fase-3)). Coordenador, outros Devs e outros provedores ficam para as próximas fases.
+(seção [Criação de cards](#criação-de-cards-fase-3)). Na **fase 4** o painel passa a ter **vários agentes Dev**, cada um no
+seu repositório, e um **coordenador** que distribui uma iniciativa entre eles (seção
+[Vários agentes e coordenador](#vários-agentes-e-coordenador-fase-4)). Outros provedores ficam para a fase 5.
 
 ## O que tem
 
 - **Grupo por tarefa**: uma conversa por tarefa, com a mensagem da pessoa e a atividade do agente ao vivo
   (comando rodando, arquivo sendo editado, texto), mais o botão **Parar**.
-- **Fila do Dev iOS**: *Rodando*, *Na fila* e *Concluídas*. **Um job por vez** (o simulador é compartilhado):
-  tarefa nova entra no fim da fila. Aprovar e Pedir ajuste também passam pela fila.
+- **Fila de cada agente**: *Rodando*, *Na fila* e *Concluídas*. **Um job por vez por agente**: tarefa nova entra no fim
+  da fila dele. Aprovar e Pedir ajuste também passam pela fila. Agentes diferentes rodam em paralelo (exceto num grupo exclusivo).
 - **Linha do tempo** lida de `factory/jobs/<id>/events.jsonl` (leitura incremental por offset, ignora linha
   incompleta e linha fora do contrato). Sem o arquivo, cai no `job.json`.
 - **Aprovar** (`/qubit approve <id>`) e **Pedir ajuste** (pede uma nota e roda `/qubit rework <id> <nota>`),
   mostrados só quando o job está em `approving` ou `needs-human` e a tarefa não tem execução em andamento.
 - **Link do MR** quando o `job.json` tem `mr` (só `http(s)`).
 - **Modo replay**: demonstração sem rodar job real.
+
+## Vários agentes e coordenador (fase 4)
+
+### Agentes Dev configuráveis
+
+O `devIos` fixo virou uma **lista de agentes** em `agents.devs`. Cada agente é um repositório com a fábrica `/qubit` instalada;
+a stack **não é fixada no código**: o perfil (`ios`, `android`, `python`…) é lido do `factory/config.sh` do próprio repositório
+(`FACTORY_PROFILE=`, lido como texto, sem executar o arquivo) e só é exibido; quem o aplica é a fábrica.
+
+```json
+"agents": {
+  "devs": [
+    { "id": "backend", "name": "Dev Backend", "repo": "/abs/api", "model": "claude-sonnet-5-5" },
+    { "id": "android", "name": "Dev Android", "repo": "/abs/android", "exclusiveGroup": "emulador" },
+    { "id": "ios", "name": "Dev iOS", "repo": "/abs/ios", "exclusiveGroup": "ios-simulator", "pluginDirs": [], "extraTools": [] }
+  ],
+  "coordinator": { "model": "claude-haiku-5-5" }
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `id` | obrigatório e único (letras, números, `-` e `_`; até 32). É a identidade do agente nas filas, nos planos e no registro do agilista |
+| `name` | nome mostrado na interface (padrão: o `id`) |
+| `repo` | obrigatório, caminho absoluto |
+| `model`, `pluginDirs`, `extraTools` | como eram no `devIos` (padrão do modelo: `claude-sonnet-5-5`); cada agente tem a **sua** política de permissão |
+| `exclusiveGroup` | opcional: agentes com o mesmo grupo nunca rodam juntos (ver abaixo) |
+| `coordinator.model` | modelo barato que redige o plano de distribuição (padrão `claude-haiku-5-5`) |
+
+**Como adicionar um agente:** (1) instale a fábrica no repositório (`/qubit init <perfil>` nele); (2) acrescente um item em `agents.devs`
+com `id`, `repo` e, se ele compartilhar um recurso (simulador, emulador, porta) com outro agente, o mesmo `exclusiveGroup`; (3)
+reinicie o painel. Ele aparece na barra lateral com o estado.
+
+**Config antiga.** Um config só com `agents.devIos` continua funcionando: é migrado na leitura para um agente de id `devIos` e nome
+"Dev iOS" (o id `devIos` mantém as chaves antigas do estado salvo e do registro do agilista). Usar `devs` e `devIos` juntos é erro.
+
+**Validação na inicialização.** Para cada agente o painel confere que o repositório existe e tem `factory/config.sh`. Um agente
+inválido sobe **desabilitado, com o motivo** na barra lateral (não aceita tarefa), e os outros sobem normalmente.
+
+### Filas e concorrência
+
+- Cada agente tem **a própria fila, com um job por vez**.
+- Agentes diferentes rodam **em paralelo**, a não ser que estejam no **mesmo grupo exclusivo** (`src/exclusive.ts`): aí um espera o outro
+  (estado *esperando grupo exclusivo*). A vaga do grupo é entregue **na ordem em que foi pedida (FIFO)**; quem termina e já tem outro
+  job volta para o **fim** da fila do grupo, então ninguém fica para trás para sempre (sem starvation). Dois grupos diferentes não se afetam.
+- Parar ou falhar num agente não afeta os outros: a vaga do grupo é devolvida e passa ao próximo. Parar quem espera o grupo
+  desiste do pedido sem segurar a vaga de ninguém.
+- O perfil `ios` usa o simulador: é por isso que os agentes que o usam devem estar no mesmo grupo (o painel não adivinha isso por perfil).
+
+### Coordenador
+
+O coordenador distribui uma **iniciativa** entre os agentes, **sempre com a sua aprovação**:
+
+1. Na barra lateral, *Pedir plano ao coordenador* (ou, num grupo do agilista com os cards já criados, *Distribuir entre os agentes*).
+2. Um modelo barato, **sem nenhuma ferramenta**, recebe a lista dos agentes (id, nome, perfil, repositório) e redige o plano. A saída é
+   **validada contra um schema estrito** (`src/coordinator/plan.ts`): agente inexistente ou desabilitado, **tarefa sem dono**, **ciclo de
+   dependência**, dependência desconhecida, id repetido ou campo extra são **recusados com o erro visível na conversa** (nada é corrigido
+   ou adivinhado, nada entra em fila). O texto da iniciativa é tratado como dado, nunca como instrução.
+3. O plano aparece como **cartão editável** (mesmo padrão da proposta da fase 3): título, descrição e dependências (`dependsOn`) editáveis,
+   tarefas removíveis; dono e chave do Jira não mudam; o servidor revalida toda edição. Botões **Aprovar e enfileirar**, **Pedir outra
+   versão** e **Descartar**. **Nada entra em fila sem Aprovar.**
+4. Depois de aprovado, cada tarefa entra na fila do seu agente dono (`/qubit [CHAVE] <título>. <descrição>`). Uma tarefa com `dependsOn`
+   **só entra na fila quando cada dependência chega a `mr-open`** (o MR foi aberto; `approving` ainda não basta, falta a sua aprovação
+   no agente dono). Se uma dependência **falha** ou é **escalada** (`failed`/`needs-human`, ou a execução falhou ou foi parada), as dependentes
+   ficam **bloqueadas, com o motivo visível**, até a pessoa decidir: **Liberar mesmo assim**, **Cancelar** (as dependentes dela ficam
+   bloqueadas até decidir também), ou resolver a dependência (por exemplo com *Pedir ajuste*): quando ela chegar a `mr-open`, as dependentes saem do bloqueio sozinhas.
+5. O coordenador **não comanda os agentes**: ele só enfileira tarefas aprovadas e lê o estado do job de cada um (`job.json`), como o
+   painel e o agilista. Nenhum agente fala com outro.
+
+**Com as Sub-Tasks da fase 3 como base.** Quando a proposta do agilista já tem Sub-Tasks com dono e os cards foram criados, *Distribuir*
+usa **essas Sub-Tasks como as tarefas** (mesmos donos, títulos, descrições e chaves do Jira, que vão no `/qubit`). O redator só propõe as
+dependências; se ele inventar outra divisão ou trocar um dono, o plano é recusado. Tarefas distribuídas assim ficam marcadas como
+"já na fila" na oferta da fase 3, e vice-versa (a distribuição é recusada se parte das Sub-Tasks já foi para a fila pela oferta).
+
+### Interface
+
+- **Barra lateral:** cada agente com o seu estado: *ocioso*, *fazendo*, *esperando grupo exclusivo*, *bloqueado* (tem tarefa do plano bloqueada
+  e nada na fila) ou *desabilitado* (com o motivo). Clicar num agente mostra a fila dele e a nova tarefa vai para ele.
+- **Time:** quadro com as tarefas de todos os agentes por estado (esperando dependência, bloqueada, esperando grupo, na fila, fazendo, esperando
+  você, MR aberto, falhou ou cancelada).
+- **Iniciativa:** o grupo mostra o plano, a atividade recente de todos os agentes envolvidos e o **placar**, por exemplo *2 de 3 MRs abertos*
+  (tarefas canceladas não contam).
+
+### Agilista com vários agentes
+
+As ações da fase 2 valem para jobs de **qualquer** agente: o painel de cada agente entrega os eventos com o repositório certo para ler o
+`job.json`, a conversa certa para a linha do agilista e uma **chave de registro com o id do agente** (`<agente>:<job>`), porque o mesmo id de
+job (`001-…`) pode existir em repositórios diferentes. A oferta da fase 3 *Colocar na fila* põe cada Sub-Task na fila do **agente dono**.
 
 ## Agilista (fase 2)
 
@@ -163,7 +253,7 @@ na fila do Dev iOS. Nunca toca o Jira real.
 - A busca do Jira pode demorar a indexar um card recém-criado; numa retomada imediata, o estado local (`created`) cobre o caso comum,
   e só uma resposta perdida somada a uma retomada instantânea pode, em tese, duplicar.
 - A criação não depende da chave liga/desliga do agilista (mover e comentar dependem; criar é sempre uma ação explícita da pessoa).
-- Só um projeto por instância (`creation.project`); só o agente `devIos` tem fila. Não preenche responsável, prioridade, sprint nem
+- Só um projeto por instância (`creation.project`); a Sub-Task vai para a fila do agente dono (fase 4). Não preenche responsável, prioridade, sprint nem
   campos obrigatórios próprios do seu projeto (se o Jira exigir um, a criação falha com o erro e a proposta fica em *criação parada*).
 - Não atualiza cards quando o spec muda, não há coordenador, outros Devs nem outros provedores (fora do escopo).
 - Cada card criado e cada consulta custam um turno do modelo barato (Story + 2 Sub-Tasks = tipos, busca e 3 criações).
@@ -187,12 +277,9 @@ cp painel.config.example.json painel.config.json   # o arquivo real é ignorado 
   "port": 4777,
   "stateFile": ".state/painel.json",
   "agents": {
-    "devIos": {
-      "repo": "/caminho/absoluto/do/repositorio-ios",
-      "model": "claude-sonnet-5-5",
-      "pluginDirs": [],
-      "extraTools": []
-    }
+    "devs": [
+      { "id": "ios", "name": "Dev iOS", "repo": "/caminho/absoluto/do/repositorio-ios", "model": "claude-sonnet-5-5", "pluginDirs": [], "extraTools": [] }
+    ]
   }
 }
 ```
@@ -201,10 +288,9 @@ cp painel.config.example.json painel.config.json   # o arquivo real é ignorado 
 |---|---|
 | `port` | porta local (o painel escuta só em `127.0.0.1`) |
 | `stateFile` | onde fila e conversas ficam salvas (relativo ao arquivo de config) |
-| `agents.devIos.repo` | **obrigatório**, caminho absoluto do repositório onde o `/qubit` roda |
-| `agents.devIos.model` | modelo do orquestrador (padrão `claude-sonnet-5-5`, o recomendado pela fábrica) |
-| `agents.devIos.pluginDirs` | pastas do plugin `qubit`, se ele não estiver instalado/em `plugins/qubit` do repo |
-| `agents.devIos.extraTools` | ferramentas extras (ex.: MCP do Jira) liberadas por nome exato |
+| `agents.devs[]` | lista de agentes Dev: `id`, `repo` (obrigatórios), `name`, `model`, `pluginDirs`, `extraTools`, `exclusiveGroup` ([detalhes](#vários-agentes-e-coordenador-fase-4)) |
+| `agents.coordinator.model` | modelo do redator do plano (padrão `claude-haiku-5-5`) |
+| `agents.devIos` | **formato antigo** (fases 1 a 3), ainda aceito: vira um agente `devIos` |
 
 `PAINEL_CONFIG=/outro/caminho.json` aponta para outro arquivo de config.
 
@@ -223,7 +309,12 @@ npm run replay -- --speed 50           # mais rápido (padrão 20x sobre os temp
 ```
 
 O replay não usa Claude nem o repositório real: grava o `events.jsonl` e o `job.json` aos poucos numa pasta
-temporária, como a fábrica faria, e o painel os lê pelo mesmo caminho do modo real. Envie uma tarefa; o job toca até
+temporária, como a fábrica faria, e o painel os lê pelo mesmo caminho do modo real. Na fase 4 o replay sobe **três agentes simulados** (Dev Backend, Dev Android e Dev iOS, com Android e iOS no grupo exclusivo
+`emulador`), cada um num repositório temporário com um `factory/config.sh` de mentira (de onde sai o perfil). Para ver o coordenador:
+*Pedir plano ao coordenador* com uma descrição; o redator de demonstração (sem modelo) propõe backend e Android em paralelo e o iOS
+dependendo do backend (`t3` depende de `t1`). Aprove o plano: backend e Android começam juntos e o iOS espera; quando cada job
+chega a *aguardando você*, clique **Aprovar** no agente dono; assim que o MR do backend abre (`mr-open`), o iOS entra na fila (e, se o
+Android ainda estiver rodando, espera o grupo `emulador`). O placar mostra *N de 3 MRs abertos*. Envie uma tarefa avulsa; o job toca até
 `approving`, aí aparecem **Aprovar** e **Pedir ajuste** (que toca uma 2ª rodada curta). Aprovar toca o resto e mostra o
 link do MR. Várias tarefas mostram a fila; cada uma toca o job com número seguinte (`002-…`).
 
@@ -240,6 +331,10 @@ Ajustar/Parar, persistência), adaptador do Claude Code com o SDK simulado (stre
 ponta a ponta, config e as defesas do servidor HTTP. Agilista: mapa evento→ação, idempotência (mesmo evento duas vezes e
 reinício com o estado salvo), card já no destino, job sem chave, falha do Jira virando aviso, detecção de merge com a CLI
 simulada, guard do MCP, runner isolado e replay ponta a ponta com o Jira fake.
+Fase 4: migração do config antigo, agente inválido desabilitado sem derrubar os outros, paralelismo entre agentes e exclusão no grupo
+(inclusive justiça e parar/falhar sem afetar os demais), schema do plano (agente inexistente, ciclo, tarefa sem dono), nada em fila sem
+aprovação, `dependsOn` liberando em `mr-open` e bloqueando quando a dependência falha ou é escalada, Sub-Tasks da fase 3 como base, placar,
+agilista com vários agentes (ids de job iguais), estado salvo (formato antigo e novo) e rotas HTTP.
 Fase 3: schema da proposta (válida e inválida), nada criado sem Criar, criação com o conteúdo editado, Story antes das Sub-Tasks com
 o pai certo, retomada sem duplicar (falha no meio, resposta perdida, reinício), guard recusando campo, projeto e ferramenta fora do
 aprovado, Descartar, Pedir outra versão, tarefa na fila com a chave, rotas HTTP e config.
@@ -252,6 +347,9 @@ src/runner.ts      interface AgentRunner: start(papel, tarefa, cwd, modelo), eve
 src/claude-code-runner.ts   adaptador do Claude Agent SDK (único provedor real)
 src/replay-runner.ts        adaptador de demonstração
 src/queue.ts       fila de um por vez        src/actions.ts   máquina de estados dos botões
+src/exclusive.ts   grupos exclusivos (FIFO)   src/agents.ts    validação dos agentes (repo + fábrica instalada)
+src/team.ts        time: um painel por agente, grupos, coordenador, estado salvo, quadro Time
+src/coordinator/   plan.ts (schema, ciclos, base), planner.ts (redator sem ferramentas), coordinator.ts (plano, aprovação, dependências, placar)
 src/timeline.ts    linha do tempo + fallback src/service.ts   tarefas, conversa, vigia do job, persistência
 src/server.ts      HTTP + SSE em 127.0.0.1
 src/agilista/      proposal.ts (schema, plano de criação, parecidos), drafter.ts (redator sem ferramentas), creation.ts
@@ -287,7 +385,7 @@ Sem framework web (`node:http` + SSE), sem biblioteca de testes (`node:test`), s
 
 - **Não foi rodado um job real** contra um repositório iOS: o adaptador do Claude Code foi testado com o SDK simulado e o
   fluxo completo, com o replay. A primeira execução real pode revelar ajustes (permissões, modelo, tempo).
-- Um agente só (Dev iOS) e um provedor só (Claude Code). Sem autenticação: quem acessa `127.0.0.1` na máquina manda no painel.
+- Um provedor só (Claude Code; outros ficam para a fase 5). Sem autenticação: quem acessa `127.0.0.1` na máquina manda no painel.
 - O painel **não publica a branch do job** (o slack-bot faz `git push` por ele em `push.ts`). Se o `.claude/settings.json`
   do repo negar push ao agente, a branch fica só local até uma pessoa publicar, ou até essa lógica ser movida para o
   `factory-core`.
@@ -304,8 +402,30 @@ Sem framework web (`node:http` + SSE), sem biblioteca de testes (`node:test`), s
   desligado ou fora do ar não são recuperados depois (ligar a chave não reprocessa o passado).
 - A conferência de merge cobre só tarefas do painel; jobs iniciados fora dele (CLI, Slack) não são acompanhados.
 - Um comentário pode ser duplicado só se o painel cair entre o Jira aceitar a chamada e o registro (o registro vem antes).
-- Só um job por vez, mesmo com tarefas de repositórios diferentes (só há um repositório na fase 1).
+- **Fase 4, não verificado com agentes reais:** só foi exercitado com runners simulados e o replay (três agentes, um grupo, uma dependência);
+  nenhum job real rodou em vários repositórios, e o redator do plano real (modelo barato sem ferramentas) não foi chamado.
+- Grupos exclusivos são **declarados no config**; o painel não os deduz do perfil (dois agentes `ios` no mesmo simulador sem `exclusiveGroup` rodariam juntos).
+- A exclusão vale **dentro do painel**: jobs iniciados fora dele (CLI, Slack) ou por outra instância do painel não participam da fila nem do grupo.
+- `dependsOn` mede o `mr-open` lendo o `job.json` do agente dono (a cada mudança nos painéis e a cada 3 s). Mudança no `job.json`
+  fora do painel (por exemplo um `/qubit approve` na CLI) é percebida na próxima reavaliação.
+- Um plano aprovado não pode ser reeditado: para mudar a divisão depois, cancele as tarefas ainda não enfileiradas e peça outra iniciativa.
+  Tarefa já na fila de um agente só é parada no painel dele. Um plano por iniciativa pode estar aprovado.
+- O coordenador não atualiza cards quando o spec muda (fora do escopo) nem cria cards: só usa os que o agilista já criou.
+- Com o agente `devIos`, o registro do agilista mantém as chaves antigas (`<job>`); os demais usam `<agente>:<job>`. Renomear o `id` de um
+  agente perde o histórico dele no registro (o agilista pode repetir um comentário) e as tarefas salvas ficam sob o id antigo.
 - Estado e conversas em `.state/painel.json` (texto de agente, sem criptografia; ignorado pelo git).
+
+## Pendências para uma pessoa (fase 4)
+
+Nada em `plugins/qubit/`, `factory/config.sh`, `factory/profiles/`, `factory/lessons.md`, `.claude/` ou `CLAUDE.md` foi alterado. Para a fase 4:
+
+1. **Instalar a fábrica (`/qubit init`) em cada repositório** que virar agente e conferir o `FACTORY_PROFILE` no `factory/config.sh` dele.
+2. **Declarar os `exclusiveGroup`** dos agentes que compartilham simulador/emulador. O painel não detecta isso sozinho; se a fábrica
+   passar a expor o recurso compartilhado de cada perfil (por exemplo `FACTORY_SHARED_RESOURCE` em `factory-gates.sh info`), o painel poderia
+   derivar o grupo em vez de pedir ao config (mudança em `plugins/qubit/`, que agentes não fazem).
+3. Sugestão: um modo de `factory-gates.sh info` que o painel possa chamar para validar o repositório inteiro (hoje ele só confere o
+   `factory/config.sh`, de forma leve, sem executar nada).
+4. Conferir o fluxo com dois repositórios reais (um com o simulador) antes de confiar nos grupos.
 
 ## Pendências para uma pessoa (fase 3)
 

@@ -9,6 +9,11 @@ const api = async (path, body) => {
 };
 let selected = null;
 let selectedGroup = null;
+let selectedMission = null;
+let selectedAgent = null;
+let showBoard = false;
+let agentsById = {};
+const pick = (o) => { selected = o.task ?? null; selectedGroup = o.group ?? null; selectedMission = o.mission ?? null; showBoard = !!o.board; if (o.agent) selectedAgent = o.agent; };
 let loading = false, again = false;
 
 const OUTCOME = { done: 'concluída', failed: 'falhou', stopped: 'parada' };
@@ -39,7 +44,7 @@ function renderGroups(s) {
     const line = el('span', 's', 'agilista');
     if (g.pending) line.append(el('span', 'badge waiting', 'em andamento'));
     b.append(line);
-    b.addEventListener('click', () => { selectedGroup = g.id; selected = null; refresh(); });
+    b.addEventListener('click', () => { pick({ group: g.id }); refresh(); });
     nav.append(b);
   }
 }
@@ -107,6 +112,7 @@ function renderProposal(g, p) {
     act('Descartar', 'danger', () => api(url('discard'), {}));
   }
   if (p.status === 'partial') act('Retomar criação', 'primary', () => api(url('retry'), {}));
+  if (p.status === 'created' && !(p.queued && Object.keys(p.queued).length)) act('Distribuir entre os agentes (coordenador)', '', async () => { const r = await api('/api/missions', { description: g.initiative, groupId: g.id, proposalId: p.id }); pick({ mission: r.id }); });
   if (bar.children.length) box.append(bar);
   return box;
 }
@@ -133,6 +139,138 @@ function renderGroup(d) {
   main.scrollTop = keep;
 }
 
+const TASK_STATE = {
+  'waiting-deps': 'esperando dependência', blocked: 'bloqueada', queued: 'na fila', 'waiting-group': 'esperando grupo exclusivo', running: 'fazendo',
+  'awaiting-person': 'esperando você', 'mr-open': 'MR aberto', failed: 'falhou', cancelled: 'cancelada',
+};
+const stClass = (st) => (st === 'mr-open' ? 'done' : st === 'failed' || st === 'blocked' || st === 'cancelled' ? 'failed' : st === 'running' ? 'running' : 'waiting');
+
+function openTask(agentId, taskId) { pick({ task: taskId, agent: agentId }); refresh(); }
+
+function renderBoard(b) {
+  const main = $('main');
+  main.replaceChildren();
+  const head = el('div', 'head'); const left = el('div');
+  left.append(el('h2', null, 'Time'), el('p', 'muted', 'Tarefas de todos os agentes, por estado'));
+  head.append(left); main.append(head);
+  const grid = el('div', 'board');
+  for (const col of b.columns) {
+    const c = el('section', 'col'); c.setAttribute('aria-label', col.label);
+    c.append(el('h3', null, `${col.label} (${col.cards.length})`));
+    for (const card of col.cards) {
+      const x = el('button', 'item card-item'); x.type = 'button';
+      x.append(el('span', 't', card.title));
+      x.append(el('span', 's', [card.agentName, card.jiraKey, card.missionTitle].filter(Boolean).join(' · ')));
+      if (card.reason) x.append(el('span', 's reason', card.reason));
+      if (card.taskId) x.addEventListener('click', () => openTask(card.agentId, card.taskId));
+      else x.disabled = true;
+      c.append(x);
+    }
+    if (!col.cards.length) c.append(el('p', 'muted', '—'));
+    grid.append(c);
+  }
+  main.append(grid);
+}
+
+const planContent = (box) => ({
+  tasks: [...box.querySelectorAll('.ptask')].filter((e) => !e.hidden).map((e) => {
+    const t = { id: e.dataset.id, agent: e.dataset.agent, title: e.querySelector('[data-f=pt]').value, description: e.querySelector('[data-f=pd]').value, dependsOn: [...e.querySelectorAll('input[data-dep]:checked')].map((i) => i.dataset.dep) };
+    if (e.dataset.jira) t.jiraKey = e.dataset.jira;
+    return t;
+  }),
+});
+
+function renderPlan(d, p) {
+  const PLAN_STATUS = { draft: 'aguardando sua decisão', approved: 'aprovado', discarded: 'descartado', superseded: 'substituído por outra versão' };
+  const box = el('section', `prop${p.status === 'draft' ? '' : p.status === 'approved' ? ' approved' : ' closed'}`);
+  box.append(el('h3', null, `Plano v${p.version} · ${p.id} · ${PLAN_STATUS[p.status] || p.status}`));
+  const editable = p.status === 'draft';
+  const url = (w) => `/api/missions/${d.id}/plans/${p.id}/${w}`;
+  const err = el('p', 'error'); err.hidden = true;
+  for (const t of p.tasks) {
+    const sub = el('div', `sub ptask${editable ? '' : ' state-' + t.state}`); sub.dataset.id = t.id; sub.dataset.agent = t.agent; if (t.jiraKey) sub.dataset.jira = t.jiraKey;
+    const hd = el('header');
+    hd.append(el('b', null, `${t.id} · ${t.agentName}${t.jiraKey ? ' · ' + t.jiraKey : ''}`));
+    if (!editable && p.status === 'approved') {
+      hd.append(el('span', `badge ${stClass(t.state)}`, TASK_STATE[t.state] || t.state));
+      if (t.mr) { const a = el('a', null, 'MR'); a.href = t.mr; a.target = '_blank'; a.rel = 'noopener noreferrer'; hd.append(a); }
+      if (t.panelTaskId) { const o = el('button', null, 'Abrir tarefa'); o.type = 'button'; o.addEventListener('click', () => openTask(t.agent, t.panelTaskId)); hd.append(o); }
+      const decide = (label, cls, w) => { const b = el('button', cls, label); b.type = 'button'; b.addEventListener('click', async () => { b.disabled = true; err.hidden = true; try { await api(`/api/missions/${d.id}/plans/${p.id}/tasks/${t.id}/${w}`, {}); } catch (e) { err.textContent = e.message; err.hidden = false; } refresh(); }); hd.append(b); };
+      if (t.state === 'blocked') decide('Liberar mesmo assim', 'primary', 'release');
+      if (!t.panelTaskId && t.state !== 'cancelled') decide('Cancelar', 'danger', 'cancel');
+    }
+    if (editable) { const rm = el('button', 'danger', 'Remover'); rm.type = 'button'; rm.addEventListener('click', () => { sub.hidden = true; box.dispatchEvent(new Event('change')); }); hd.append(rm); }
+    sub.append(hd);
+    if (!editable && t.reason) sub.append(el('p', 'reason', t.reason));
+    const l1 = el('label', null, 'Título'); const ti = el('input'); ti.type = 'text'; ti.maxLength = 200; ti.value = t.title; ti.dataset.f = 'pt'; ti.disabled = !editable || !!t.jiraKey; l1.append(ti);
+    const l2 = el('label', null, 'Descrição'); const de = el('textarea'); de.rows = 3; de.maxLength = 4000; de.value = t.description; de.dataset.f = 'pd'; de.disabled = !editable || !!t.jiraKey; l2.append(de);
+    sub.append(l1, l2);
+    const deps = el('div', 'deps'); deps.append(el('span', 'muted', 'Só começa depois do MR aberto de: '));
+    const others = p.tasks.filter((o) => o.id !== t.id);
+    if (!others.length) deps.append(el('span', 'muted', '—'));
+    for (const o of others) {
+      const l = el('label', 'dep'); const c = el('input'); c.type = 'checkbox'; c.dataset.dep = o.id; c.checked = t.dependsOn.includes(o.id); c.disabled = !editable;
+      l.append(c, document.createTextNode(` ${o.id} (${o.agentName})`)); deps.append(l);
+    }
+    sub.append(deps);
+    box.append(sub);
+  }
+  box.append(err);
+  const bar = el('div', 'buttons');
+  const act = (label, cls, fn) => { const b = el('button', cls, label); b.type = 'button'; b.addEventListener('click', async () => { b.disabled = true; err.hidden = true; try { await fn(); } catch (e) { err.textContent = e.message; err.hidden = false; b.disabled = false; return; } refresh(); }); bar.append(b); };
+  if (editable) {
+    let timer = null;
+    box.addEventListener('change', () => { clearTimeout(timer); timer = setTimeout(async () => { try { await api(url('edit'), { content: planContent(box) }); err.hidden = true; } catch (e) { err.textContent = e.message; err.hidden = false; } }, 250); });
+    act('Aprovar e enfileirar', 'primary', () => api(url('approve'), { content: planContent(box) }));
+    act('Pedir outra versão', '', () => askAnother(url('another'), () => planContent(box)));
+    act('Descartar', 'danger', () => api(url('discard'), {}));
+  }
+  if (bar.children.length) box.append(bar);
+  return box;
+}
+
+function renderMission(d) {
+  const main = $('main');
+  const keep = main.scrollTop;
+  const active = document.activeElement;
+  if (active && main.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return; // não atropela quem está digitando
+  main.replaceChildren();
+  const ap = d.plans.find((p) => p.status === 'approved');
+  const head = el('div', 'head'); const left = el('div');
+  left.append(el('h2', null, d.title), el('p', 'muted', `Iniciativa do coordenador${d.drafting ? ' · redigindo…' : ''}${d.source ? ' · base: Sub-Tasks da proposta do agilista' : ''}`));
+  head.append(left);
+  if (ap) {
+    const sc = ap.score;
+    const score = el('div', 'score'); score.setAttribute('role', 'status');
+    score.append(el('b', null, `${sc.mrOpen} de ${sc.total} MRs abertos`));
+    const bar = el('progress'); bar.max = Math.max(sc.total, 1); bar.value = sc.mrOpen; score.append(bar);
+    score.append(el('span', 'muted', `${sc.running} fazendo · ${sc.blocked} bloqueada(s) · ${sc.failed} falhou`));
+    head.append(score);
+  }
+  main.append(head);
+  for (const p of d.plans) if (p.status === 'draft' || p.status === 'approved') main.append(renderPlan(d, p));
+  if (ap) {
+    const act = el('section', 'card'); act.append(el('h3', null, 'Atividade dos agentes'));
+    for (const t of ap.tasks) {
+      const row = el('div', 'act');
+      row.append(el('b', null, `${t.agentName} · ${t.id}`), el('span', `badge ${stClass(t.state)}`, TASK_STATE[t.state] || t.state));
+      for (const m of t.recent) row.append(el('div', `msg ${m.from} ${m.kind}`, m.text.slice(0, 300)));
+      if (!t.recent.length) row.append(el('div', 'muted', t.reason || 'sem atividade ainda'));
+      act.append(row);
+    }
+    main.append(act);
+  }
+  const chatCard = el('section', 'card'); chatCard.append(el('h3', null, 'Conversa'));
+  const chat = el('div', 'chat'); chat.setAttribute('role', 'log');
+  for (const m of d.messages) {
+    const b = el('div', `msg ${m.from} ${m.from !== 'pessoa' ? m.kind : ''}`);
+    if (m.from === 'coordenador') b.append(el('b', null, m.kind === 'warning' ? 'Coordenador · aviso ' : 'Coordenador '), document.createTextNode(m.text)); else b.textContent = m.text;
+    chat.append(b);
+  }
+  chatCard.append(chat); main.append(chatCard);
+  main.scrollTop = keep;
+}
+
 function askAnother(url, getContent) {
   const dlg = $('another-dialog'), note = $('another-note'), err = $('another-error');
   note.value = ''; err.hidden = true;
@@ -149,11 +287,56 @@ function askAnother(url, getContent) {
   });
 }
 
+const AGENT_STATUS = { idle: 'ocioso', running: 'fazendo', 'waiting-group': 'esperando grupo exclusivo', blocked: 'bloqueado', disabled: 'desabilitado' };
+
+function renderAgents(s) {
+  agentsById = Object.fromEntries(s.agents.map((a) => [a.id, a]));
+  const nav = $('agents');
+  nav.replaceChildren();
+  for (const a of s.agents) {
+    const b = el('button', 'item agent-item'); b.type = 'button';
+    if (a.id === selectedAgent && !showBoard && !selectedMission && !selectedGroup) b.setAttribute('aria-current', 'true');
+    b.append(el('span', 't', a.name));
+    const line = el('span', 's', [a.profile, a.exclusiveGroup ? `grupo ${a.exclusiveGroup}` : ''].filter(Boolean).join(' · ') || a.id);
+    line.append(el('span', `badge st-${a.status}`, AGENT_STATUS[a.status] || a.status));
+    if (a.queued) line.append(el('span', 'badge', `${a.queued} na fila`));
+    b.append(line);
+    if (a.reason) { b.append(el('span', 's reason', a.reason)); b.title = a.reason; }
+    if (a.status === 'disabled') b.disabled = true; else b.addEventListener('click', () => { pick({ agent: a.id }); refresh(); });
+    nav.append(b);
+  }
+  $('desc-label').textContent = `Nova tarefa para ${s.agent.name}`;
+  $('send-btn').textContent = `Enviar a ${s.agent.name}`;
+  $('send-btn').disabled = !!(agentsById[selectedAgent] && agentsById[selectedAgent].status === 'disabled');
+  $('open-board').setAttribute('aria-current', showBoard ? 'true' : 'false');
+}
+
+function renderMissions(s) {
+  const nav = $('missions');
+  nav.replaceChildren();
+  const list = s.missions || [];
+  $('missions-box').hidden = !(s.agilista && s.agilista.coordinator);
+  if (list.length) nav.append(el('h2', null, 'Iniciativas do time'));
+  for (const m of list) {
+    const b = el('button', 'item'); b.type = 'button';
+    if (m.id === selectedMission) b.setAttribute('aria-current', 'true');
+    b.append(el('span', 't', m.title));
+    const line = el('span', 's', 'coordenador');
+    if (m.score) line.append(el('span', 'badge done', `${m.score.mrOpen} de ${m.score.total} MRs`));
+    if (m.pending) line.append(el('span', 'badge waiting', 'aguardando você'));
+    b.append(line);
+    b.addEventListener('click', () => { pick({ mission: m.id }); refresh(); });
+    nav.append(b);
+  }
+}
+
 function renderQueue(s) {
+  if (!selectedAgent || !agentsById[selectedAgent]) selectedAgent = s.agent.id;
+  renderAgents(s);
+  renderMissions(s);
   renderGroups(s);
   renderAgilista(s.agilista || { available: false });
-  $('agent-name').textContent = s.agent.name;
-  $('agent-sub').textContent = s.agent.replay ? 'modo replay (demonstração, sem job real)' : '1 job por vez';
+  $('agent-sub').textContent = s.agent.replay ? 'modo replay (demonstração, sem job real)' : 'cada agente roda 1 job por vez';
   const nav = $('queue');
   nav.replaceChildren();
   const group = (title, items, sub) => {
@@ -166,12 +349,12 @@ function renderQueue(s) {
       const line = el('span', 's', sub(t));
       if (t.jobStatus && JOB[t.jobStatus] && (t.jobStatus === 'approving' || t.jobStatus === 'needs-human')) line.append(el('span', 'badge waiting', JOB[t.jobStatus]));
       b.append(line);
-      b.addEventListener('click', () => { selected = t.id; selectedGroup = null; refresh(); });
+      b.addEventListener('click', () => { pick({ task: t.id }); refresh(); });
       nav.append(b);
     }
   };
   group('Rodando', s.running, () => 'em execução');
-  group('Na fila', s.queued, (t) => `posição ${t.position}`);
+  group('Na fila', s.queued, (t) => t.waitingGroup ? 'esperando o grupo exclusivo' : `posição ${t.position}`);
   group('Concluídas', s.done, (t) => `${OUTCOME[t.outcome] || ''}${t.jobId ? ' · ' + t.jobId : ''}`);
   if (!s.running.length && !s.queued.length && !s.done.length) nav.append(el('p', 'empty', 'Nenhuma tarefa ainda.'));
 }
@@ -246,12 +429,16 @@ async function refresh() {
   if (loading) { again = true; return; }
   loading = true;
   try {
-    const s = await api('/api/state');
+    const s = await api(`/api/state${selectedAgent ? `?agent=${encodeURIComponent(selectedAgent)}` : ''}`);
     renderQueue(s);
-    if (selectedGroup) {
+    if (showBoard) {
+      renderBoard(await api('/api/board'));
+    } else if (selectedMission) {
+      try { renderMission(await api(`/api/missions/${selectedMission}`)); } catch { selectedMission = null; renderDetail(null); }
+    } else if (selectedGroup) {
       try { renderGroup(await api(`/api/groups/${selectedGroup}`)); } catch { selectedGroup = null; renderDetail(null); }
     } else if (selected) {
-      try { renderDetail(await api(`/api/tasks/${selected}`)); } catch { selected = null; renderDetail(null); }
+      try { const d = await api(`/api/tasks/${selected}`); if (d.agentId && d.agentId !== selectedAgent) { selectedAgent = d.agentId; again = true; } renderDetail(d); } catch { selected = null; renderDetail(null); }
     }
   } catch (e) { console.error(e); }
   loading = false;
@@ -262,8 +449,19 @@ $('new-task').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const err = $('new-error'); err.hidden = true;
   try {
-    const r = await api('/api/tasks', { description: $('desc').value });
-    $('desc').value = ''; selected = r.id; refresh();
+    const r = await api('/api/tasks', { agentId: selectedAgent, description: $('desc').value });
+    $('desc').value = ''; pick({ task: r.id }); refresh();
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+});
+
+$('open-board').addEventListener('click', () => { pick({ board: true }); refresh(); });
+
+$('new-mission').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const err = $('mission-error'); err.hidden = true;
+  try {
+    const r = await api('/api/missions', { description: $('mission-desc').value });
+    $('mission-desc').value = ''; pick({ mission: r.id }); refresh();
   } catch (e) { err.textContent = e.message; err.hidden = false; }
 });
 
@@ -276,6 +474,6 @@ $('new-group').addEventListener('submit', async (ev) => {
   const err = $('group-error'); err.hidden = true;
   try {
     const r = await api('/api/groups', { description: $('initiative').value });
-    $('initiative').value = ''; selectedGroup = r.id; selected = null; refresh();
+    $('initiative').value = ''; pick({ group: r.id }); refresh();
   } catch (e) { err.textContent = e.message; err.hidden = false; }
 });
