@@ -1,0 +1,1 @@
+../plugins/qubit/templates/factory-data.js

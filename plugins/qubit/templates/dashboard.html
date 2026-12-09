@@ -135,49 +135,29 @@
 </head>
 <body>
 <h1>Software Factory</h1>
+<nav aria-label="Páginas da fábrica" style="margin:0 0 6px"><a href="office.html" style="color:var(--run)">Escritório (visão em planta) →</a></nav>
 <div class="sub" id="meta">Servir com: <code>python3 -m http.server -d factory 8000</code></div>
 <div id="summary" role="group" aria-label="Filtrar jobs por situação"></div>
 <section id="now" aria-labelledby="now-h" hidden><h2 id="now-h">Agora</h2><div id="lanes"></div></section>
 <div id="board"></div>
 <div id="live" class="sr" role="status" aria-live="polite" aria-atomic="true"></div>
+<script src="factory-data.js"></script>
 <script>
 const $ = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
-const get = async (u) => { const r = await fetch(u, {cache:'no-store'}); if (!r.ok) throw new Error(u + ' ' + r.status); return r; };
-const text = async (u) => { try { return await (await get(u)).text(); } catch { return null; } };
-const verdict = (t) => (t || '').split('\n', 1)[0].replace(/^(VERDICT|GATES):/, '').trim();
+const { get, text, verdict, listDir, DONE, ATTN, groupOf, ms, fmtDur, sortedEvents, lastEventAt, stageFromAgent, fmtTime, PHASE_NAME, PHASE_DESC, PHASE_AGENT, STATUS_PHASE, AGENT_PHASE, loadPhaseEvents, legacyPhaseEvents, segmentsOf, pendingReviewers, segState, analyse, nowInfo } = FactoryData;
 
 // Estado da UI por job (sobrevive ao refresh): aba, arquivo aberto, detalhes abertos, scroll.
 const ui = {};
 const st = (id) => (ui[id] ||= { tab: null, file: null, open: new Set(), scroll: {} });
 
-// Listagem de diretório do http.server → { dirs, files }
-async function listDir(url) {
-  const html = await text(url); if (html == null) return { dirs: [], files: [] };
-  // só entradas diretas (sem "/" no meio), ignorando ocultos
-  const hrefs = [...html.matchAll(/href="([^"?#]+)"/g)].map(m => decodeURIComponent(m[1]))
-    .filter(h => !h.startsWith('.') && !h.slice(0, -1).includes('/'));
-  return { dirs: hrefs.filter(h => h.endsWith('/')).map(h => h.slice(0, -1)),
-           files: hrefs.filter(h => !h.endsWith('/')) };
-}
 
 // ---------- barra de etapas ----------
 const STAGES = ['INIT', 'SPEC', 'BUILD', 'GATES', 'REVIEW', 'APPROVE', 'MR'];
 const BY_STATUS = { init:0, spec:1, building:2, gates:3, reviewing:4 };
-const DONE = ['mr-open', 'merged'];   // merged: MR mergeado e job limpo (/qubit cleanup)
-// approving = o approver deu APPROVE e o job espera /qubit approve: é a vez da pessoa.
-const ATTN = ['needs-human', 'failed', 'approving'];
-const groupOf = (s) => ATTN.includes(s) ? 'attn' : DONE.includes(s) ? 'done' : 'run';
 const RANK = { attn:0, run:1, done:2 };
 const STALE_MIN = 15;   // job rodando sem evento novo há mais que isso: destaca em âmbar
 
 // ---------- tempo ----------
-const ms = (iso) => { const t = Date.parse(iso); return isNaN(t) ? null : t; };
-function fmtDur(d) {
-  const s = Math.max(0, Math.round(d / 1000)); if (s < 60) return s + ' s';
-  const m = Math.floor(s / 60); if (m < 60) return m + ' min';
-  const h = Math.floor(m / 60); if (h < 24) return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
-  const dd = Math.floor(h / 24); return dd + ' d' + (h % 24 ? ' ' + (h % 24) + ' h' : '');
-}
 // Texto com tempo que anda sozinho (ticker de 1 s abaixo); fora da comparação que decide refazer o card.
 const live = (prefix, since, base = 0, cls = null, tag = 'span') => {
   const e = $(tag, cls); Object.assign(e.dataset, { since, base, prefix });
@@ -186,8 +166,6 @@ const live = (prefix, since, base = 0, cls = null, tag = 'span') => {
 setInterval(() => document.querySelectorAll('[data-since]').forEach(e => {
   e.textContent = e.dataset.prefix + fmtDur(+e.dataset.base + Date.now() - +e.dataset.since);
 }), 1000);
-const sortedEvents = (job) => [...(job.events || [])].sort((a, b) => String(a.at).localeCompare(String(b.at)));
-const lastEventAt = (job) => Math.max(-Infinity, ...(job.events || []).map(e => ms(e.at)).filter(t => t != null));
 // Tempo gasto em cada etapa: o intervalo entre um evento e o seguinte conta para a etapa do primeiro.
 // O último evento conta até agora só se o job está rodando. Retrabalho soma na mesma etapa.
 // O trecho ainda em andamento (último evento, job rodando) sai à parte em liveIdx/liveSince:
@@ -201,15 +179,6 @@ function stageDurations(job) {
     else if (groupOf(job.status) === 'run') { liveIdx = e.k; liveSince = e.t; }
   });
   return { out, liveIdx, liveSince };
-}
-function stageFromAgent(a) {
-  if (!a) return 0;
-  if (a === 'spec-writer') return 1;
-  if (a === 'builder') return 2;
-  if (a === 'gates') return 3;
-  if (a.startsWith('reviewer')) return 4;
-  if (a === 'approver') return 5;
-  return null;
 }
 // Retorna { idx, mode } onde mode ∈ run | stop | done
 function currentStage(job, decision) {
@@ -254,11 +223,6 @@ function persistentDetails(id, key, label, fill) {
 }
 
 // ---------- linha do tempo ----------
-function fmtTime(iso) {
-  const d = new Date(iso); if (isNaN(d)) return iso || '?';
-  const t = d.toLocaleTimeString('pt-BR', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
-  return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString('pt-BR', { day:'2-digit', month:'2-digit' }) + ' ' + t;
-}
 function timeline(job) {
   const evs = sortedEvents(job);
   const ul = $('ul', 'tl'); let prev = null;
@@ -360,61 +324,9 @@ function budget(job) {
 }
 
 // ---------- fases do job (events.jsonl) ----------
-const PHASE_NAME = { init:'Início', spec:'Spec', build:'Build', gates:'Gates', review:'Reviews', approve:'Aprovação', mr:'MR', learn:'Aprendizado', cleanup:'Limpeza' };
-const PHASE_AGENT = { spec:'spec-writer', build:'builder', approve:'approver', learn:'learner' };
-const STATUS_PHASE = { init:'init', spec:'spec', building:'build', gates:'gates', reviewing:'review', approving:'approve', 'mr-open':'mr', merged:'mr' };
-const AGENT_PHASE = a => !a ? null : a === 'spec-writer' ? 'spec' : a === 'builder' ? 'build' : a === 'gates' ? 'gates'
-  : a.startsWith('reviewer') ? 'review' : a === 'approver' ? 'approve' : a === 'learner' ? 'learn' : null;
 const SEG_VIEW = { run:['rodando', '●', 'st-run'], ok:['concluída', '✓', 'st-ok'], bad:['falhou', '✕', 'st-bad'],
                    esc:['ESCALATE', '!', 'st-bad'], wait:['esperando', '⏸', 'st-wait'], stop:['interrompida', '✕', 'st-bad'] };
 
-// events.jsonl → [{phase,status,summary,t}]; null se o arquivo não existe (job anterior ao log)
-async function loadPhaseEvents(id) {
-  const raw = await text(`jobs/${id}/events.jsonl`); if (raw == null) return null;
-  const out = [];
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
-    try { const e = JSON.parse(line), t = ms(e.ts);
-      if (e && PHASE_NAME[e.phase] && t != null) out.push({ phase:e.phase, status:String(e.status), summary:String(e.summary || ''), t }); } catch {}
-  }
-  return out.sort((a, b) => a.t - b.t);
-}
-// Sem events.jsonl: reconstrói das chamadas de agente do job.json (modelo/effort entram no resumo).
-function legacyPhaseEvents(job) {
-  const evs = sortedEvents(job).map(e => ({ phase:AGENT_PHASE(e.agent), status:'done', t:ms(e.at),
-    summary:[e.agent, e.model, e.effort].filter(Boolean).join(' · ') + (e.note ? ' — ' + e.note : '') })).filter(e => e.phase && e.t != null);
-  if (evs.length && groupOf(job.status) === 'run') evs[evs.length - 1].status = 'started';
-  return evs;
-}
-const segmentsOf = (evs) => evs.reduce((out, e) => {
-  const l = out[out.length - 1]; if (l && l.phase === e.phase) l.evs.push(e); else out.push({ phase:e.phase, evs:[e] }); return out;
-}, []);
-// revisores da lista do job que ainda não têm resultado nesta fase de review
-function pendingReviewers(job, seg) {
-  const done = seg.evs.filter(e => e.status !== 'started').map(e => e.summary.toLowerCase());
-  return (job.reviewers || []).filter(n => !done.some(t => t.includes(String(n).toLowerCase())));
-}
-function segState(job, seg, isLast, group) {
-  const es = seg.evs, l = es[es.length - 1];
-  if (seg.phase === 'review' && es.some(e => e.status === 'failed' || e.status === 'error')) return 'bad';
-  if (isLast && group === 'run' && seg.phase === 'review' && l.status !== 'failed' && pendingReviewers(job, seg).length) return 'run';
-  switch (l.status) {
-    case 'started': return !isLast ? 'ok' : group === 'run' ? 'run' : job.status === 'approving' ? 'wait' : group === 'attn' ? 'stop' : 'ok';
-    case 'failed': return 'bad';
-    case 'error': return seg.phase === 'approve' ? 'esc' : 'bad';
-    case 'waiting': return 'wait';
-    default: return 'ok';
-  }
-}
-function analyse(job, evs, group) {
-  const segs = segmentsOf(evs).map((seg, i, all) => {
-    const isLast = i === all.length - 1, state = segState(job, seg, isLast, group);
-    const start = seg.evs[0].t, next = isLast ? null : all[i + 1].evs[0].t;
-    return { ...seg, isLast, state, start, end: next ?? seg.evs[seg.evs.length - 1].t, open: isLast && (state === 'run' || state === 'wait') };
-  });
-  const seen = {}; segs.forEach(s => { s.n = seen[s.phase] = (seen[s.phase] || 0) + 1; });
-  return { segs, tries: seen };
-}
 function phaseList(job, evs, group, legacy) {
   const { segs, tries } = analyse(job, evs, group);
   const box = $('div', 'phasebox'); box.append($('div', 'row', 'Fases'));
@@ -424,7 +336,7 @@ function phaseList(job, evs, group, legacy) {
     const lastE = sg.evs[sg.evs.length - 1];
     const label = sg.state === 'ok' ? (lastE.status === 'passed' ? 'passou' : 'concluída') : sg.state === 'wait' && sg.phase === 'approve' ? 'esperando aprovação' : label0;
     const li = $('li', cls); const mk = $('span', 'mk', glyph); mk.setAttribute('aria-hidden', 'true'); li.append(mk);
-    const hd = $('div', 'hd'); hd.append($('span', 'pn', PHASE_NAME[sg.phase]), $('span', cls, label));
+    const hd = $('div', 'hd'); const pn = $('span', 'pn', PHASE_NAME[sg.phase]); pn.title = PHASE_DESC[sg.phase] || ''; hd.append(pn, $('span', cls, label));
     hd.lastChild.style.fontWeight = '600';
     if (sg.open) hd.append(live('', sg.start, 0, 'du')); else if (sg.end - sg.start >= 1000) hd.append($('span', 'du', fmtDur(sg.end - sg.start)));
     if (tries[sg.phase] > 1) hd.append($('span', 'tag', 'tentativa ' + sg.n));
@@ -443,28 +355,13 @@ function phaseList(job, evs, group, legacy) {
     } else {
       const sm = (notes[notes.length - 1] || lastE).summary; if (sm) li.append($('span', 'sm', sm));
     }
+    if (sg.open && PHASE_DESC[sg.phase]) li.append($('span', 'sm', 'O que é: ' + PHASE_DESC[sg.phase]));
     ol.append(li);
   }
   box.append(ol);
   if (legacy) box.append($('div', 'src', 'Job sem events.jsonl: fases reconstruídas das chamadas de agente do job.json.'));
   return box;
 }
-// Resumo do que o job está fazendo agora (usado pelas raias e pelos avisos de fase)
-function nowInfo(id, job, evs, group, legacy) {
-  const { segs } = analyse(job, evs, group);
-  const last = segs[segs.length - 1];
-  const phase = last ? last.phase : STATUS_PHASE[job.status] || null;
-  const calls = sortedEvents(job);
-  const callOf = (name) => [...calls].reverse().find(c => c.agent === name);
-  let names = [];
-  if (phase === 'review') names = last ? pendingReviewers(job, last).map(n => 'reviewer-' + n) : [];
-  else if (PHASE_AGENT[phase]) names = [PHASE_AGENT[phase]];
-  if (phase === 'review' && !names.length && calls.length) names = [calls[calls.length - 1].agent];
-  const agents = names.map(n => ({ name:n, call:callOf(n) }));
-  return { id, job, group, phase, state: last ? last.state : 'run', since: last ? last.start : null, agents, legacy,
-           key: [job.status, phase, last ? last.state : '', last ? last.evs.length : 0].join('|') };
-}
-
 // ---------- raias "agora" ----------
 function lane(info) {
   const { id, job, phase, agents } = info;

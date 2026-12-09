@@ -302,7 +302,7 @@ factory/jobs/004-onboarding/
 
 O worktree do job fica fora do repo, em `../<repo>-factory/<job-id>`, e é removido depois que o MR é aberto (um `/qubit rework` recria o worktree a partir da branch do job). A branch local e a remota saem na limpeza, depois do merge.
 
-O **dashboard** (`factory/dashboard.html`) lê esses arquivos e mostra etapas, linha do tempo e abas por rodada. Sirva a pasta `factory` com `python3 -m http.server -d factory 8000`.
+O **dashboard** (`factory/dashboard.html`) lê esses arquivos e mostra etapas, linha do tempo e abas por rodada. O **escritório** (`factory/office.html`) mostra os mesmos dados como uma planta, e `office.html?replay=<job-id>` reproduz um job terminado. Sirva a pasta `factory` com `python3 -m http.server -d factory 8000`.
 
 ---
 
