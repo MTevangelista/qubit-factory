@@ -277,7 +277,9 @@ function evalHostCli(name: string, allowed: string[], args: Word[]): Decision {
 }
 
 function evalScript(shell: string, args: Word[], cx: Ctx, st: State): Decision {
-  if (args.some((a) => a.text.startsWith("-"))) return no(`${shell} sem opções (nada de -c): só scripts da fábrica.`);
+  // Opções do próprio shell (-c, -x...) vêm antes do script e não são permitidas. Os argumentos DO script,
+  // depois dele (ex.: `... learner 1 --force`), são livres.
+  if (args[0]?.text.startsWith("-")) return no(`${shell} sem opções (nada de -c): só scripts da fábrica.`);
   const script = args[0];
   if (!script) return no(`${shell} sem script.`);
   if (script.unknown) return no(`Script "${script.text}": ${UNKNOWN_HINT}`);

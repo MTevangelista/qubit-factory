@@ -128,10 +128,12 @@ test/             node:test, sem Slack
 
 Testado (`npm test`, `npm run typecheck`, `npm run build`): parser da menção (flags, links, `<!channel>`, controles, tamanho, palavras reservadas), validação de `job-id`, allowlist (fail-closed, aprovadores), `loadConfig` (recusa subir sem allowlist ou com token no formato errado), leitura e descrição do estado do job a partir de arquivos de exemplo, push da branch do job contra um remoto git real (publica, não repete, recusa a base e branch errada, não força), `RunStore` e a mensagem de retomada por estado do job.
 
+**Validado fora do Slack, com o `runQubit` do bot e a mesma política:** um job `/qubit` trivial num projeto Swift de rascunho, até o veredito do approver (`approving`): spec, build, gates, 3 revisores e approver, ~6 min e ~US$ 1,80. A política negou 12 chamadas durante o job (loops `for`, caminhos relativos depois de `cd`, `sed -i`, `rm` fora do repo, `git worktree remove --force`) e o agente seguiu com comandos aceitáveis a partir do motivo devolvido. Um bug apareceu e foi corrigido: argumentos do script (`--force` do contador de agentes) eram tratados como opções do `bash`.
+
 **Não testado** (precisa de Slack real, Claude autenticado e um job de verdade):
 
 - conexão Socket Mode, recebimento de `app_mention`, posts na thread;
 - botões, `chat.update`, modal e `views.open`/submissão;
-- a chamada real ao Agent SDK: se `/qubit` é resolvido como skill com `skills: "all"` + `settingSources`, o comportamento do modo `dontAsk` com a lista de ferramentas e o que ele nega num job completo;
+- a chamada real ao Agent SDK a partir de uma mensagem do Slack (o `runQubit` foi validado sem Slack, acima);
 - o formato real do `job.json` em jobs longos e o impacto do polling;
 - `createApp` na máquina em que foi escrito: o teste foi **pulado** porque lá o Node é 23.4 (abaixo de 22.19, exigido pelo undici do Bolt). Rode `npm test` no Node 22+ para ele executar.

@@ -114,6 +114,8 @@ test("variáveis perigosas e programas por caminho", () => {
   denied("bash /plug/qubit/scripts/other.sh");
   denied("bash /w/repo/tools/x/factory-gates.sh");
   denied("bash -x /plug/qubit/scripts/factory-gates.sh");
+  allowed("bash /plug/qubit/scripts/factory-agent-call.sh /w/repo 001-a learner 1 --force");
+  denied("bash --norc /plug/qubit/scripts/factory-gates.sh");
   denied("gh pr merge 1");
   denied("gh api repos/x/y");
   denied("glab mr merge 1");
