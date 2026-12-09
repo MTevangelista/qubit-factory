@@ -306,6 +306,28 @@ check "init remove o deny antigo de push"    bash -c "bash '$INIT' '$I' >/dev/nu
 check "init recusa perfil inexistente"       exit_is 1 bash "$INIT" "$I" cobol
 check "init recusa pasta que não é git"      exit_is 1 bash "$INIT" "$N"
 
+echo "== Log de eventos (factory-event.sh)"
+EVT="$ROOT/scripts/factory-event.sh"
+EV="$(mktemp -d)"; mkdir -p "$EV/factory/jobs/001-a"; trap 'rm -rf "$T" "$I" "$N" "$EV"' EXIT
+EVF="$EV/factory/jobs/001-a/events.jsonl"
+check "orquestrador usa o helper de eventos"       grep -q 'factory-event.sh' "$SKILL"
+check "orquestrador emite em todas as fases"       bash -c "for ph in init spec build gates review approve mr learn cleanup; do grep -q \"\$EVENT <id> \$ph \" $SKILL || exit 1; done"
+check "orquestrador registra falha e escalação"    bash -c "grep -q 'approve error' $SKILL && grep -q 'mr error' $SKILL && grep -q 'init error' $SKILL"
+check "evento não conta como chamada de agente"    grep -q 'não entra em `events` do `job.json`' "$SKILL"
+check "factory/README documenta o log"            grep -q '^## Log de eventos' "$ROOT/../../factory/README.md"
+check "helper grava e sai 0"                       exit_is 0 bash "$EVT" "$EV" 001-a gates failed "rodada 1: GATES: FAIL"
+check "linha é JSON com os 5 campos"               python3 -I -c 'import json,sys; d=json.loads(open(sys.argv[1]).readline()); assert sorted(d)==["job","phase","status","summary","ts"]; assert d["job"]=="001-a" and d["phase"]=="gates" and d["status"]=="failed" and d["ts"].endswith("Z")' "$EVF"
+bash "$EVT" "$EV" 001-a review passed $'reviewer-code: PASS\nlinha "dois" \\ fim' 2>/dev/null
+check "append: segunda linha, uma por evento"      bash -c "[[ \$(wc -l < '$EVF') -eq 2 ]]"
+check "quebra de linha e aspas viram JSON válido"  python3 -I -c 'import json,sys; ls=open(sys.argv[1]).read().splitlines(); assert len(ls)==2; d=json.loads(ls[1]); assert "\n" not in d["summary"] and "dois" in d["summary"]' "$EVF"
+bash "$EVT" "$EV" 001-a spec done "$(printf 'x%.0s' $(seq 1 400))" 2>/dev/null
+check "summary é cortado em 200 caracteres"        python3 -I -c 'import json,sys; assert len(json.loads(open(sys.argv[1]).read().splitlines()[-1])["summary"])==200' "$EVF"
+check "phase inválida: sai 0 e não grava"          bash -c "bash '$EVT' '$EV' 001-a nada done x 2>/dev/null; [[ \$? -eq 0 && \$(wc -l < '$EVF') -eq 3 ]]"
+check "status inválido: sai 0 e não grava"         bash -c "bash '$EVT' '$EV' 001-a spec feito x 2>/dev/null; [[ \$? -eq 0 && \$(wc -l < '$EVF') -eq 3 ]]"
+check "job-id com .. não escapa de factory/jobs"   bash -c "bash '$EVT' '$EV' ../../x spec done x 2>/dev/null; [[ \$? -eq 0 ]] && ! test -e '$EV/x/events.jsonl' && ! test -e '$EV/events.jsonl'"
+check "job inexistente: sai 0 sem criar pasta"     bash -c "bash '$EVT' '$EV' 009-z spec done x 2>/dev/null; [[ \$? -eq 0 ]] && ! test -d '$EV/factory/jobs/009-z'"
+check "sem argumentos: sai 0 (nunca derruba o job)" exit_is 0 bash "$EVT"
+
 echo
 echo "Resultado: $PASS ok, $FAILS falhas"
 [[ $FAILS -eq 0 ]]
