@@ -337,7 +337,7 @@ check "skill prevê approve started"                 grep -q '\$EVENT <id> appro
 check "factory/README documenta approve started e build passed" bash -c "grep -q 'approve. (.started.' '$ROOT/../../factory/README.md' && grep -q 'build. (.started., .passed.' '$ROOT/../../factory/README.md'"
 check "skill manda o orquestrador usar o contador"  bash -c "grep -q 'factory-agent-call.sh' $SKILL && grep -q 'Exit 3 = teto' $SKILL"
 check "skill registra todos os agentes (CALL antes do spawn)" bash -c "for a in spec-writer builder approver learner; do grep -q \"\\\$CALL <id> \$a\" $SKILL || exit 1; done; grep -q 'Rode o .\$CALL. de cada revisor' $SKILL"
-AC="$(mktemp -d)"; trap 'rm -rf "$T" "$I" "$N" "$EV" "${L:-}" "$AC"' EXIT
+AC="$(mktemp -d)"
 mkdir -p "$AC/factory/jobs/001-a"; AJ="$AC/factory/jobs/001-a/job.json"
 echo '{"id":"001-a","status":"building","max_agent_calls":3,"events":[]}' > "$AJ"
 check "contador: registra e sai 0"                  exit_is 0 bash "$CALL" "$AC" 001-a qubit:spec-writer 0 "primeira"
@@ -352,6 +352,7 @@ check "contador preserva os outros campos do job.json" python3 -I -c 'import jso
 echo '{"id":"001-a","max_agent_calls":50,"events":[]}' > "$AJ"
 for i in 1 2 3 4 5 6 7 8; do bash "$CALL" "$AC" 001-a reviewer-tests 1 >/dev/null & done; wait
 check "contador: 8 chamadas paralelas, nenhuma se perde" python3 -I -c 'import json,sys; assert len(json.load(open(sys.argv[1]))["events"])==8' "$AJ"
+rm -rf "$AC"
 
 echo
 echo "Resultado: $PASS ok, $FAILS falhas"
