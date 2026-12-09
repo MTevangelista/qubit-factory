@@ -30,7 +30,7 @@ A cada transição, além de atualizar o `job.json`, acrescente uma linha ao log
 
 - `phase`: `init`, `spec`, `build`, `gates`, `review`, `approve`, `mr`, `learn`, `cleanup`. `status`: `started`, `passed`, `failed`, `waiting` (espera a pessoa), `done`, `error`.
 - O resumo é texto puro, uma linha, sem segredos nem trechos de log. Use o que você já tem (primeira linha do arquivo, linha do relatório); não leia arquivos só para isso.
-- O helper nunca falha o job (erro vira aviso). Não é chamada de agente: não entra em `events` do `job.json` nem conta em `max_agent_calls`.
+- O helper nunca falha o job (erro vira aviso). Não é chamada de agente: não entra em `events` do `job.json` nem conta em `max_agent_calls`. (O contador de agentes é outro helper, `$CALL`, descrito em `job.json`.)
 - Quem lê o log (bot do Slack, dashboard) faz só `tail` do arquivo. O formato está em `factory/README.md`.
 
 ## Antes de começar: modelo da sessão
@@ -84,7 +84,11 @@ O seu contexto precisa durar o job inteiro, com várias rodadas. Por isso:
 }
 ```
 
-`mr` guarda a URL do MR depois de aberto. `jira` guarda a chave do card (ex.: `ABC-123`), vazia se o job não veio do Jira. `merged` é o status final, gravado pela LIMPEZA. Atualize `job.json` a cada transição. Cada chamada de agente vira um item em `events`. **Se `len(events) >= max_agent_calls`, pare**: status `needs-human`, motivo em `decision.md` escrito por você (primeira linha `ESCALATE`) e evento `$EVENT <id> approve error "max_agent_calls atingido"`.
+`mr` guarda a URL do MR depois de aberto. `jira` guarda a chave do card (ex.: `ABC-123`), vazia se o job não veio do Jira. `merged` é o status final, gravado pela LIMPEZA. Atualize `job.json` a cada transição. Cada chamada de agente vira um item em `events`, **e quem grava é o helper, não você à mão**: antes de **todo** spawn de agente (`spec-writer`, `builder`, cada revisor, `approver`, `learner`), inclusive a re-execução de um revisor e a retomada do builder por `SendMessage`, rode
+
+`$CALL <id> <agente> <rodada> ["nota curta"]`, com `$CALL` = `bash "$FACTORY_HOME/scripts/factory-agent-call.sh" "$REPO"`
+
+O helper lê modelo e effort do frontmatter do agente, grava o item e imprime `AGENT_CALLS: <n>/<max>`. **Exit 3 = teto `max_agent_calls` atingido (nada foi registrado): não spawne, pare**: status `needs-human`, motivo em `decision.md` escrito por você (primeira linha `ESCALATE`) e evento `$EVENT <id> approve error "max_agent_calls atingido"`. Exit 1 = erro (mostre a mensagem). Só o `learner` roda com o teto atingido: `$CALL <id> learner <rodada> --force`. Revisores em paralelo: rode o `$CALL` de cada um (um Bash por revisor) antes de disparar todos.
 
 ## Init
 `/qubit init [perfil]` prepara o projeto atual para a fábrica. Não cria job nem worktree.
@@ -115,24 +119,25 @@ Push: sempre com remoto e branch explícitos (`git -C "$WT" push origin "$BRANCH
 
 ### 1. INIT
 1. Calcule o próximo número `NNN` (maior prefixo em `factory/jobs/` + 1) e um slug curto. `id = NNN-slug`.
-2. Crie `factory/jobs/<id>/` e o `job.json`.
+2. Crie `factory/jobs/<id>/` e o `job.json`. Evento: `$EVENT <id> init started "<descrição curta>"`.
 3. Crie o worktree já na branch do job: `git worktree add -b "$BRANCH" "$WTROOT/<id>" "$BASE"`.
 4. Publique a branch logo depois de criá-la: `git -C "$WT" push -u origin "$BRANCH"`. Se o push falhar (sem remoto `origin`, sem permissão, sem rede), pare com status `needs-human` e mostre o erro: sem remoto não há MR.
 5. Rode `bash "$GATES" baseline "$WT"` e guarde a saída em `baseline.md`. Isso registra o que já estava quebrado antes do job; o builder e os gates só respondem pelo que ele mudou.
 6. Evento: `$EVENT <id> init done "branch $BRANCH publicada"`. Se o INIT parar em `needs-human` (push falhou), `$EVENT <id> init error "<motivo>"`.
 
 ### 2. SPEC
-Spawne `spec-writer` (`claude-opus-5-5`). Entrada: descrição, tipo, caminho do job, `$WT`, `$PROFILE`. Saída: `spec.md`.
+Rode `$CALL <id> spec-writer 0` e spawne `spec-writer` (`claude-opus-5-5`). Entrada: descrição, tipo, caminho do job, `$WT`, `$PROFILE`. Saída: `spec.md`.
 Eventos: `$EVENT <id> spec started "spec-writer"` ao disparar e, ao receber o relatório, `spec done` (ou `spec error` com as dúvidas bloqueantes, junto do `needs-human`).
 O spec deve ter critérios de aceitação numerados e verificáveis (`AC-1`, `AC-2`...). Se o relatório vier com `resultado: BLOQUEADO` (seção `## Dúvidas bloqueantes` não vazia), pare com status `needs-human` e mostre as dúvidas do relatório ao usuário. Não leia o spec para isso.
 
 ### 3. BUILD
-Spawne `builder` (`claude-opus-5-5`) com `cwd` = `$WT`. Entrada: `spec.md`, `lessons.md`, `baseline.md`, `$PROFILE`, e na rodada > 1 os arquivos de `round-<n-1>/` e `gates.md`. Além do padrão, passe `$BRANCH`. Saída: commits em `$BRANCH`, **cada um já publicado** (o builder faz `git push origin "$BRANCH"` depois de cada commit), e `build.md`.
+Rode `$CALL <id> builder <n>` e spawne `builder` (`claude-opus-5-5`) com `cwd` = `$WT`. Entrada: `spec.md`, `lessons.md`, `baseline.md`, `$PROFILE`, e na rodada > 1 os arquivos de `round-<n-1>/` e `gates.md`. Além do padrão, passe `$BRANCH`. Saída: commits em `$BRANCH`, **cada um já publicado** (o builder faz `git push origin "$BRANCH"` depois de cada commit), e `build.md`.
 Evento: `$EVENT <id> build started "rodada <n>"` ao começar cada rodada (no retrabalho por `rework`, `"rework: <nota curta>"`).
-Na rodada de retrabalho, **retome o mesmo builder** (SendMessage) em vez de criar outro.
+Ao receber o relatório: `resultado: BUILD_OK` gera `$EVENT <id> build passed "rodada <n>: <commits> commit(s)"`; `BUILD_INCOMPLETO` gera `$EVENT <id> build failed "rodada <n>: BUILD_INCOMPLETO"` (e você trata como as pendências pedem).
+Na rodada de retrabalho, **retome o mesmo builder** (SendMessage) em vez de criar outro; isso também passa pelo `$CALL`.
 
 ### 4. GATES (determinístico, sem LLM)
-Rode `bash "$GATES" run "$WT" > "$JOB/round-<n>/gates.md" 2>&1` (em background se puder passar de 10 min) e leia só `head -1` (`GATES: PASS` ou `GATES: FAIL`).
+Evento `$EVENT <id> gates started "rodada <n>"`, depois rode `bash "$GATES" run "$WT" > "$JOB/round-<n>/gates.md" 2>&1` (em background se puder passar de 10 min) e leia só `head -1` (`GATES: PASS` ou `GATES: FAIL`).
 - `FAIL`: não gaste revisores. Conte como rodada e volte ao BUILD com o `gates.md`. Evento: `$EVENT <id> gates failed "rodada <n>: <primeira linha do gates.md>"`.
 - `PASS`: siga para REVIEW. Evento: `$EVENT <id> gates passed "rodada <n>"`.
 
@@ -147,7 +152,7 @@ Decida os revisores. Para saber se o diff toca interface, rode `bash "$GATES" ui
 | `reviewer-ui` | `UI: yes` | `claude-sonnet-5-5` |
 | `reviewer-ux` | `UI: yes` e tipo ≠ refactor | `claude-sonnet-5-5` |
 
-Grave a lista em `job.json.reviewers`. Spawne todos **em paralelo**, cada um com `$PROFILE` na entrada e escrevendo `round-<n>/review-<nome>.md`.
+Grave a lista em `job.json.reviewers`. Rode o `$CALL` de cada revisor e spawne todos **em paralelo**, cada um com `$PROFILE` na entrada e escrevendo `round-<n>/review-<nome>.md`.
 Os revisores **não leem `build.md`**: eles verificam o diff e rodam o código por conta própria.
 Eventos: `$EVENT <id> review started "<lista de revisores>"` ao disparar e, para cada revisor, quando o arquivo estiver válido, `$EVENT <id> review passed|failed "<revisor>: PASS|CHANGES"` (`passed` para `VERDICT: PASS`, `failed` para `CHANGES`). Revisor que falhou duas vezes: `review error "<revisor>: sem veredito"`.
 
@@ -159,7 +164,7 @@ Eventos: `$EVENT <id> review started "<lista de revisores>"` ao disparar e, para
 - Algum `CHANGES` e `round == max_rounds`: vá para APPROVE mesmo assim (o approver tende a `ESCALATE`).
 
 ### 7. APPROVE
-Spawne `approver` (`claude-opus-5-5`). Entrada: `spec.md`, todos os `round-*/`, `baseline.md`, `$PROFILE`. Saída: `decision.md`, primeira linha `APPROVE` ou `ESCALATE` (leia com `head -1`).
+Rode `$CALL <id> approver <n>`, evento `$EVENT <id> approve started "approver"` e spawne `approver` (`claude-opus-5-5`). Entrada: `spec.md`, todos os `round-*/`, `baseline.md`, `$PROFILE`. Saída: `decision.md`, primeira linha `APPROVE` ou `ESCALATE` (leia com `head -1`).
 Antes de aceitar `APPROVE`, rode os gates **de novo** no estado final (`> "$JOB/final-gates.md"`, só `head -1`). Se `FAIL`, trate como `ESCALATE`.
 - `APPROVE` com gates finais `PASS`: evento `$EVENT <id> approve waiting "APPROVE; aguardando /qubit approve <id>"`; grave `status` = `approving` e **pare**. Não abra o MR. Mostre ao usuário a linha de resumo do `decision.md` e diga: "Aprovado pelo approver. Para abrir o MR, rode `/qubit approve <id>`." O MR só nasce com esse comando.
 - `ESCALATE` (ou gates finais `FAIL`): evento `$EVENT <id> approve error "ESCALATE"` (ou `"gates finais falharam"`); status `needs-human`. Mostre ao usuário só a seção `## Motivo` (`sed -n '/^## Motivo/,$p'`).
@@ -189,7 +194,7 @@ Você abre o MR de `$BRANCH` para `$BASE`. Você **não faz merge**, nem local n
 Review, CI e merge do MR acontecem no remoto e são de uma pessoa. Mudança pedida no review volta pela fábrica com `/qubit rework <id> <nota>`. Depois do merge, o lixo do job sai na LIMPEZA.
 
 ### 9. APRENDER
-Depois de `mr-open`, `needs-human` ou `approving` (job parado aguardando a pessoa), **não leia** os reviews você mesmo. Spawne `learner` (`claude-sonnet-5-5`, só leitura) com o caminho do job, de `factory/jobs/` e de `factory/lessons.md`. Registre a chamada em `events`; ela roda mesmo com `max_agent_calls` atingido. Evento: `$EVENT <id> learn done "<NENHUMA | n lições>"`.
+Depois de `mr-open`, `needs-human` ou `approving` (job parado aguardando a pessoa), **não leia** os reviews você mesmo. Spawne `learner` (`claude-sonnet-5-5`, só leitura) com o caminho do job, de `factory/jobs/` e de `factory/lessons.md`. Registre a chamada com `$CALL <id> learner <n> --force`; ela roda mesmo com `max_agent_calls` atingido. Evento: `$EVENT <id> learn done "<NENHUMA | n lições>"`.
 - `resultado: NENHUMA`: nada a fazer.
 - `resultado: LICOES`: acrescente ao fim de `factory/lessons.md`, na raiz do repo, cada linha do relatório que começa com `- `, como veio (`printf '%s\n' '<linha>' >> factory/lessons.md`).
 

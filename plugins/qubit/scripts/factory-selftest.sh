@@ -328,6 +328,31 @@ check "job-id com .. não escapa de factory/jobs"   bash -c "bash '$EVT' '$EV' .
 check "job inexistente: sai 0 sem criar pasta"     bash -c "bash '$EVT' '$EV' 009-z spec done x 2>/dev/null; [[ \$? -eq 0 ]] && ! test -d '$EV/factory/jobs/009-z'"
 check "sem argumentos: sai 0 (nunca derruba o job)" exit_is 0 bash "$EVT"
 
+echo "== Eventos completos e contador de agentes (factory-agent-call.sh)"
+CALL="$ROOT/scripts/factory-agent-call.sh"
+check "skill emite init started"                    grep -q '\$EVENT <id> init started' "$SKILL"
+check "skill emite gates started"                   grep -q '\$EVENT <id> gates started' "$SKILL"
+check "skill emite build passed e build failed"     bash -c "grep -q 'build passed' $SKILL && grep -q 'build failed' $SKILL"
+check "skill prevê approve started"                 grep -q '\$EVENT <id> approve started' "$SKILL"
+check "factory/README documenta approve started e build passed" bash -c "grep -q 'approve. (.started.' '$ROOT/../../factory/README.md' && grep -q 'build. (.started., .passed.' '$ROOT/../../factory/README.md'"
+check "skill manda o orquestrador usar o contador"  bash -c "grep -q 'factory-agent-call.sh' $SKILL && grep -q 'Exit 3 = teto' $SKILL"
+check "skill registra todos os agentes (CALL antes do spawn)" bash -c "for a in spec-writer builder approver learner; do grep -q \"\\\$CALL <id> \$a\" $SKILL || exit 1; done; grep -q 'Rode o .\$CALL. de cada revisor' $SKILL"
+AC="$(mktemp -d)"; trap 'rm -rf "$T" "$I" "$N" "$EV" "${L:-}" "$AC"' EXIT
+mkdir -p "$AC/factory/jobs/001-a"; AJ="$AC/factory/jobs/001-a/job.json"
+echo '{"id":"001-a","status":"building","max_agent_calls":3,"events":[]}' > "$AJ"
+check "contador: registra e sai 0"                  exit_is 0 bash "$CALL" "$AC" 001-a qubit:spec-writer 0 "primeira"
+check "contador: modelo e effort vêm do frontmatter" python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1]))["events"][0]; assert (e["agent"],e["model"],e["effort"],e["round"])==("spec-writer","claude-opus-5-5","high",0) and e["at"].endswith("Z")' "$AJ"
+bash "$CALL" "$AC" 001-a builder 1 >/dev/null; bash "$CALL" "$AC" 001-a reviewer-code 1 >/dev/null
+check "contador: len(events) cresce a cada chamada"  python3 -I -c 'import json,sys; assert len(json.load(open(sys.argv[1]))["events"])==3' "$AJ"
+check "contador: no teto sai 3 e não registra"       bash -c "bash '$CALL' '$AC' 001-a approver 1 >/dev/null; [[ \$? -eq 3 ]] && python3 -I -c 'import json,sys; assert len(json.load(open(sys.argv[1]))[\"events\"])==3' '$AJ'"
+check "contador: --force (learner) passa do teto"    bash -c "bash '$CALL' '$AC' 001-a learner 1 --force >/dev/null && python3 -I -c 'import json,sys; assert len(json.load(open(sys.argv[1]))[\"events\"])==4' '$AJ'"
+check "contador: agente desconhecido sai 1"          exit_is 1 bash "$CALL" "$AC" 001-a fantasma 1
+check "contador: job-id inválido sai 1"              exit_is 1 bash "$CALL" "$AC" ../x builder 1
+check "contador preserva os outros campos do job.json" python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["id"]=="001-a" and d["status"]=="building" and d["max_agent_calls"]==3' "$AJ"
+echo '{"id":"001-a","max_agent_calls":50,"events":[]}' > "$AJ"
+for i in 1 2 3 4 5 6 7 8; do bash "$CALL" "$AC" 001-a reviewer-tests 1 >/dev/null & done; wait
+check "contador: 8 chamadas paralelas, nenhuma se perde" python3 -I -c 'import json,sys; assert len(json.load(open(sys.argv[1]))["events"])==8' "$AJ"
+
 echo
 echo "Resultado: $PASS ok, $FAILS falhas"
 [[ $FAILS -eq 0 ]]
