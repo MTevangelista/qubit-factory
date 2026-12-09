@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { parseBoards, type Boards } from "./agilista/boards.js";
+import { PROJECT_KEY, type ApprovedTarget } from "./agilista/proposal.js";
 import type { PolicyContext } from "../../factory-core/src/policy.js";
 
 export interface DevIosConfig {
@@ -23,6 +24,13 @@ export interface AgilistaConfig {
   /** Mapa de colunas por board (chave do projeto, ou `*`). */
   boards: Boards;
   mergePollMs: number;
+  /** Criação de cards a partir da conversa (fase 3). Ausente = o agilista não cria cards. */
+  creation?: CreationConfig;
+}
+
+export interface CreationConfig extends ApprovedTarget {
+  /** Modelo barato que redige a proposta (sem ferramentas). */
+  draftModel: string;
 }
 
 export interface PainelConfig {
@@ -120,7 +128,30 @@ function parseAgilista(raw: unknown): AgilistaConfig | undefined {
     model,
     mergePollMs: poll,
     boards: parseBoards(a.boards, "agents.agilista.boards"),
+    ...(a.creation !== undefined ? { creation: parseCreation(a.creation) } : {}),
     ...(typeof a.cloudId === "string" && a.cloudId ? { cloudId: a.cloudId } : {}),
     ...(a.mcpServers ? { mcpServers: a.mcpServers as Record<string, McpServerConfig> } : {}),
   };
+}
+
+/**
+ * `creation`: o projeto onde criar e, por board (chave do projeto, ou `*`), os nomes dos tipos de issue. Nada disso
+ * está no código: o Jira de cada time nomeia os tipos de um jeito (Story/História, Sub-task/Subtarefa).
+ */
+export function parseCreation(raw: unknown): CreationConfig {
+  const name = "agents.agilista.creation";
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${name} deve ser um objeto`);
+  const c = raw as Record<string, unknown>;
+  if (typeof c.project !== "string" || !PROJECT_KEY.test(c.project)) throw new Error(`${name}.project deve ser a chave do projeto do Jira (ex.: PP)`);
+  if (typeof c.boards !== "object" || c.boards === null || Array.isArray(c.boards)) throw new Error(`${name}.boards deve ser um objeto (chave do projeto ou "*" -> tipos)`);
+  const boards = c.boards as Record<string, unknown>;
+  const b = (boards[c.project] ?? boards["*"]) as Record<string, unknown> | undefined;
+  if (typeof b !== "object" || b === null) throw new Error(`${name}.boards precisa de "${c.project}" ou "*"`);
+  const type = (k: string): string => {
+    const v = b[k];
+    if (typeof v !== "string" || !v.trim() || v.length > 60) throw new Error(`${name}.boards.${boards[c.project as string] ? c.project : "*"}.${k} deve ser o nome do tipo de issue`);
+    return v.trim();
+  };
+  const draftModel = typeof c.draftModel === "string" && c.draftModel.trim() ? c.draftModel.trim() : DEFAULT_AGILISTA_MODEL;
+  return { project: c.project, storyType: type("storyType"), subtaskType: type("subtaskType"), draftModel };
 }

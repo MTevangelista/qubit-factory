@@ -11,7 +11,8 @@ const STATIC: Record<string, [file: string, type: string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 const TASK_ID = /^[0-9a-f-]{36}$/;
-const MAX_BODY = 16 * 1024;
+const MAX_BODY = 128 * 1024; // uma proposta editada pode ter ~12 Sub-Tasks de 4000 caracteres
+const PROPOSAL_ID = /^[0-9a-f]{8}$/;
 
 export interface ServerOptions {
   port: number;
@@ -70,7 +71,14 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
         res.end(readFileSync(join(PUBLIC, st[0])));
         return;
       }
-      if (path === "/api/state") { send(res, 200, { agent: { name: opts.agentName ?? "Dev iOS", replay: !!opts.replay }, agilista: painel.agilistaInfo(), ...painel.list() }); return; }
+      if (path === "/api/state") { send(res, 200, { agent: { name: opts.agentName ?? "Dev iOS", replay: !!opts.replay }, agilista: painel.agilistaInfo(), ...painel.list(), initiatives: painel.initiativesList() }); return; }
+      const g = /^\/api\/groups\/([^/]+)$/.exec(path);
+      if (g) {
+        const d = TASK_ID.test(g[1]!) ? painel.initiatives.detail(g[1]!) : null;
+        if (!d) { send(res, 404, { error: "Grupo não encontrado." }); return; }
+        send(res, 200, d);
+        return;
+      }
       const m = /^\/api\/tasks\/([^/]+)$/.exec(path);
       if (m) {
         const d = TASK_ID.test(m[1]!) ? painel.detail(m[1]!) : null;
@@ -97,6 +105,24 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
         if (typeof body.enabled !== "boolean") throw new UserError("Informe enabled: true ou false.");
         painel.setAgilistaEnabled(body.enabled);
         send(res, 200, painel.agilistaInfo());
+        return;
+      }
+      if (path === "/api/groups") {
+        const g = painel.initiatives.create(typeof body.description === "string" ? body.description : "");
+        send(res, 201, { id: g.id });
+        return;
+      }
+      const gp = /^\/api\/groups\/([^/]+)\/proposals\/([^/]+)\/(edit|approve|another|discard|retry|queue)$/.exec(path);
+      if (gp && TASK_ID.test(gp[1]!) && PROPOSAL_ID.test(gp[2]!)) {
+        const [, gid, pid, what] = gp as unknown as [string, string, string, string];
+        const ini = painel.initiatives;
+        if (what === "edit") { send(res, 200, ini.edit(gid, pid, body.content)); return; }
+        if (what === "approve") ini.approve(gid, pid, body.content);
+        else if (what === "another") ini.requestAnother(gid, pid, typeof body.note === "string" ? body.note : "", body.content);
+        else if (what === "discard") ini.discard(gid, pid);
+        else if (what === "retry") ini.retry(gid, pid);
+        else { send(res, 200, { taskId: ini.queueSubtask(gid, pid, typeof body.slot === "string" ? body.slot : "") }); return; }
+        send(res, 200, { ok: true });
         return;
       }
       const m = /^\/api\/tasks\/([^/]+)\/(stop|approve|rework)$/.exec(path);

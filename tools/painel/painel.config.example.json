@@ -14,6 +14,13 @@
       "model": "claude-haiku-5-5",
       "cloudId": "",
       "mergePollMs": 60000,
+      "creation": {
+        "project": "PP",
+        "draftModel": "claude-haiku-5-5",
+        "boards": {
+          "PP": { "storyType": "Story", "subtaskType": "Sub-task" }
+        }
+      },
       "boards": {
         "PP": { "andamento": "Em andamento", "review": "PP Code Review", "concluido": "Concluído" }
       }

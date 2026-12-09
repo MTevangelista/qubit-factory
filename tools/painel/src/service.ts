@@ -7,6 +7,8 @@ import {
   buildApprovePrompt, buildJobPrompt, buildReworkPrompt, isValidJobId, parseMention, parseNote,
 } from "../../factory-core/src/mention.js";
 import type { Agilista } from "./agilista/agilista.js";
+import type { Initiatives } from "./agilista/initiatives.js";
+import { UserError } from "./errors.js";
 import { availableActions, type Actions, type TaskActivity } from "./actions.js";
 import { RunQueue } from "./queue.js";
 import { isTerminal, type ActivityEvent, type AgentRunner } from "./runner.js";
@@ -50,7 +52,7 @@ export interface Task {
   events: FactoryEvent[];
 }
 
-export class UserError extends Error {}
+export { UserError };
 
 export interface TaskSummary {
   id: string;
@@ -85,6 +87,10 @@ export interface PainelOptions {
   agilista?: Agilista;
   /** De quanto em quanto tempo conferir o MR dos jobs em mr-open. */
   mergePollMs?: number;
+  /** Criação de cards pelo agilista (fase 3). */
+  initiatives?: Initiatives;
+  /** Id do agente que a fila do painel atende (hoje só o Dev iOS). */
+  agentId?: string;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -103,6 +109,14 @@ export class Painel {
     this.pollMs = o.pollMs ?? 1500;
     this.queue = new RunQueue((item) => void this.execute(item.taskId, item.id));
     this.load();
+    const ini = o.initiatives;
+    if (ini) {
+      ini.onChange = () => this.emit(null);
+      ini.enqueueTask = (agentId, text) => {
+        if (agentId !== (o.agentId ?? "devIos")) throw new UserError("Este agente não tem fila no painel.");
+        return this.createTask(text, true).id;
+      };
+    }
     const ag = o.agilista;
     if (ag) {
       ag.onLine = (jobId, line) => {
@@ -118,10 +132,18 @@ export class Painel {
 
   // ---------- agilista ----------
 
-  agilistaInfo(): { available: boolean; enabled: boolean; mode: string } {
+  agilistaInfo(): { available: boolean; enabled: boolean; mode: string; creation: boolean } {
     const a = this.o.agilista;
-    return { available: !!a, enabled: a?.isEnabled ?? false, mode: a?.mode ?? "" };
+    return { available: !!a, enabled: a?.isEnabled ?? false, mode: a?.mode ?? "", creation: !!this.o.initiatives };
   }
+
+  /** Criação de cards (fase 3); lança se não estiver configurada. */
+  get initiatives(): Initiatives {
+    if (!this.o.initiatives) throw new UserError("A criação de cards não está configurada (agents.agilista.creation).");
+    return this.o.initiatives;
+  }
+
+  initiativesList(): ReturnType<Initiatives["list"]> { return this.o.initiatives?.list() ?? []; }
 
   setAgilistaEnabled(v: boolean): void {
     if (!this.o.agilista) throw new UserError("O agilista não está configurado.");
@@ -202,13 +224,14 @@ export class Painel {
 
   // ---------- comandos ----------
 
-  createTask(description: string): Task {
+  createTask(description: string, fromCard = false): Task {
     const p = parseMention(description);
     if (p.kind === "empty") throw new UserError("Descreva a tarefa.");
     if (p.kind === "invalid") throw new UserError(p.reason);
     const task: Task = { id: randomUUID(), title: p.description, createdAt: nowIso(), runs: [], messages: [], events: [] };
     this.tasks.set(task.id, task);
     this.say(task, "pessoa", "text", p.description);
+    if (fromCard) this.say(task, "agilista", "jira", "Tarefa vinda de um card criado pelo agilista: a chave vai no `/qubit`, e a fase 2 move o card sozinha.");
     this.enqueueRun(task, "job", buildJobPrompt(p.description));
     return task;
   }
@@ -399,7 +422,7 @@ export class Painel {
     try {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ tasks: [...this.tasks.values()], ...(this.o.agilista ? { agilista: { enabled: this.o.agilista.isEnabled, processed: this.o.agilista.snapshot() } } : {}) }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ tasks: [...this.tasks.values()], ...(this.o.agilista ? { agilista: { enabled: this.o.agilista.isEnabled, processed: this.o.agilista.snapshot() } } : {}), ...(this.o.initiatives ? { initiatives: this.o.initiatives.snapshot() } : {}) }), { mode: 0o600 });
       renameSync(tmp, this.o.stateFile); // atômico
     } catch (e) {
       console.error("[state]", e);

@@ -1,9 +1,10 @@
-# Painel de agentes (fases 1 e 2)
+# Painel de agentes (fases 1, 2 e 3)
 
 Painel local, parecido com um chat de equipe, que **só lê e comanda a fábrica `/qubit`**: não reescreve nada dela.
 Na fase 1 existe um único agente, o **Dev iOS**, que recebe uma tarefa e roda `/qubit <descrição>` no repositório
 iOS configurado. Na **fase 2** entra o **agilista**, que move e comenta cards do Jira reagindo aos eventos da fábrica
-(seção [Agilista](#agilista-fase-2)). Coordenador, criação de cards, outros Devs e outros provedores ficam para as próximas fases.
+(seção [Agilista](#agilista-fase-2)). Na **fase 3** o agilista também **cria cards a partir da conversa, sempre com aprovação**
+(seção [Criação de cards](#criação-de-cards-fase-3)). Coordenador, outros Devs e outros provedores ficam para as próximas fases.
 
 ## O que tem
 
@@ -20,8 +21,8 @@ iOS configurado. Na **fase 2** entra o **agilista**, que move e comenta cards do
 
 ## Agilista (fase 2)
 
-Agente que **só mexe no Jira**: não tem acesso a código nem a git. Reage ao `events.jsonl` e ao `job.json`; **não cria nem
-edita cards** (fase 3). Falha no Jira vira aviso na conversa e nunca trava o Dev.
+Agente que **só mexe no Jira**: não tem acesso a código nem a git. Reage ao `events.jsonl` e ao `job.json`. Mover e comentar são automáticos; criar cards é a fase 3 e **sempre
+exige o ok de uma pessoa**. Falha no Jira vira aviso na conversa e nunca trava o Dev.
 
 **Mapa evento → ação** (código puro e sem E/S em `src/agilista/decide.ts`; a chave do card vem de `job.json.jira`, e job sem chave não gera nada):
 
@@ -58,6 +59,7 @@ edita cards** (fase 3). Falha no Jira vira aviso na conversa e nunca trava o Dev
 | `cloudId` | site do Jira; vazio = o agente descobre com `getAccessibleAtlassianResources` |
 | `mcpServers` | opcional: servidores MCP a passar ao agilista, se o Atlassian MCP não vier da sua conta/config do Claude Code |
 | `mergePollMs` | intervalo da conferência do MR (mínimo 5000, padrão 60000) |
+| `creation` | criação de cards da fase 3 (veja a seção própria) |
 | `boards` | **mapa de colunas por board**: chave do projeto (`PP`, vista no prefixo `PP-123`) ou `*` (padrão) → nome da transição **ou** do status para cada etapa lógica (`andamento`, `review`, `concluido`). Nenhum nome de coluna está no código |
 
 **Como executa.** Tudo passa pela interface `JiraClient` (`getStatus`, `listTransitions`, `transition`, `comment`).
@@ -89,6 +91,82 @@ tarefa (card e transição, ou o comentário); falha vira "Agilista · aviso …
 **Replay.** `npm run replay` liga o agilista com Jira simulado e um mapa de colunas de demonstração (`*`), a menos que o
 config tenha um. O fixture tem `jira: "DEMO-1"`; ao aprovar, o card vai a "Code Review" com o comentário do MR e, uns
 4 s depois, a "Concluído" (MR simulado como mergeado).
+
+## Criação de cards (fase 3)
+
+O agilista **propõe** cards no grupo e **só cria depois que uma pessoa clica Criar**. Nada vai ao Jira antes disso. Ele continua
+sem acesso a código e a git, e uma falha no Jira vira aviso (nunca trava o Dev).
+
+**Fluxo**
+
+1. **Proposta.** Na lateral, em *Iniciativas*, a pessoa descreve a iniciativa e clica *Pedir proposta ao agilista*. Abre-se um
+   grupo e um modelo barato (`creation.draftModel`, padrão Haiku) redige, **pelo runner e sem ferramentas** (nem nativas nem MCP:
+   toda chamada é recusada), uma Story (título, descrição, critérios de aceite) e Sub-Tasks, uma por agente (hoje só `devIos`; o
+   modelo de dados e o schema aceitam vários). A saída é **validada contra um schema estrito** (`src/agilista/proposal.ts`): campo
+   desconhecido, tipo errado, critério ausente, agente desconhecido ou limite estourado viram **erro visível** no grupo ("Não consegui
+   redigir uma proposta válida: …"), sem correção automática.
+2. **Aprovação.** A proposta aparece como **cartão editável**: títulos, descrições, critérios e *Remover* Sub-Task (não dá para
+   acrescentar Sub-Task nem trocar o agente). O bloco *O que será enviado ao Jira (exato)* é gerado pela mesma função que cria os
+   cards (`planIssues`) e atualiza a cada edição. Botões:
+   - **Criar**: congela o conteúdo do cartão e cria;
+   - **Pedir outra versão**: pede uma nota; o redator recebe a versão anterior (com as suas edições) e a nota, a antiga fica
+     "substituída";
+   - **Descartar**: fecha a proposta, nada é criado.
+3. **Criação.** Só depois de Criar e só com o conteúdo aprovado (`approved`, uma cópia congelada): (a) confere os tipos de issue do
+   projeto; (b) busca os cards com o marcador da proposta; (c) cria a **Story**; (d) cria as **Sub-Tasks** com a Story como `parent`.
+4. **Fila do Dev.** Com a Sub-Task criada, o botão *Colocar na fila* põe a tarefa na fila do agente dono como
+   `/qubit <CHAVE> <título>. <descrição>` (a chave vai no `job.json.jira`, e a fase 2 move o card sozinha). Uma vez por Sub-Task.
+
+**Configuração** (`agents.agilista.creation`; sem ela o agilista não cria cards e a caixa de iniciativas some):
+
+```json
+"creation": {
+  "project": "PP",
+  "draftModel": "claude-haiku-5-5",
+  "boards": {
+    "PP": { "storyType": "Story", "subtaskType": "Sub-task" }
+  }
+}
+```
+
+| Campo | Significado |
+|---|---|
+| `project` | chave do projeto onde criar (o **único** em que o guard deixa criar) |
+| `boards` | por board (chave do projeto, ou `*`), o nome dos tipos de issue (`storyType`, `subtaskType`). O Jira de cada time nomeia diferente (ex.: `História`/`Subtarefa`); nada está no código |
+| `draftModel` | modelo do redator (padrão `claude-haiku-5-5`) |
+
+**Sem duplicar.** Cada proposta tem um id (8 hex); todo card criado leva os labels `qubit-p-<id>` e `qubit-p-<id>-<story|sN>`.
+A cada criação ou retomada o painel **busca por `labels = "qubit-p-<id>"`**, junta com o estado local e cria só o que falta. Cobre
+falha no meio, reinício do painel e resposta perdida depois de o Jira aceitar. Se a busca falhar, **nada é criado** (sem saber o que
+existe, poderia duplicar). O estado por proposta (`created`, `status`, `queued`) fica em `stateFile`; ao reiniciar, uma criação
+interrompida vira *criação parada* e o botão **Retomar criação** completa o que falta. O agente também não pode criar duas vezes
+na mesma operação (o guard recusa a 2ª chamada).
+
+**Cards parecidos.** Ao redigir, uma busca de `summary ~` (por palavras dos títulos, projeto inteiro, não concluídos) lista no
+cartão os cards com título parecido (Jaccard >= 0,5). É aviso: **não bloqueia** a criação. Falha nessa busca vira aviso.
+
+**JiraClient e guard.** O `JiraClient` ganhou `searchIssues(jql)`, `createIssue(input)` e `getIssueTypes(projeto)` (fake e MCP).
+O `McpJiraClient` libera só `searchJiraIssuesUsingJql`, `createJiraIssue` e `getJiraProjectIssueTypesMetadata` além das cinco da
+fase 2, e o `guardJiraTool` confere cada chamada: na **criação**, `projectKey` = projeto configurado, tipo, título, descrição,
+`parent` e `additional_fields` (só `labels`) iguais aos aprovados, nenhum campo a mais; na **busca**, o JQL exato; nos **tipos**,
+só o projeto pedido. Ferramenta, campo ou valor fora disso é negado.
+
+**Replay.** `npm run replay` cobre o caminho inteiro com o Jira fake (projeto `DEMO`) e um redator de demonstração: descreva uma
+iniciativa, veja a proposta, edite, clique Criar (Story `DEMO-101`, Sub-Task `DEMO-102`) e *Colocar na fila* para a tarefa entrar
+na fila do Dev iOS. Nunca toca o Jira real.
+
+**Limitações da fase 3**
+- O Jira real **não foi chamado**; os nomes exatos dos parâmetros de `createJiraIssue` (`parent`, `additional_fields`,
+  `contentFormat: "markdown"`), de `searchJiraIssuesUsingJql` e `getJiraProjectIssueTypesMetadata` seguem a documentação do Atlassian MCP,
+  mas não foram verificados contra a sua conta (o guard nega campo desconhecido, então um nome diferente aparece como erro, não
+  como criação errada). Vale testar primeiro em um projeto de sandbox.
+- A busca do Jira pode demorar a indexar um card recém-criado; numa retomada imediata, o estado local (`created`) cobre o caso comum,
+  e só uma resposta perdida somada a uma retomada instantânea pode, em tese, duplicar.
+- A criação não depende da chave liga/desliga do agilista (mover e comentar dependem; criar é sempre uma ação explícita da pessoa).
+- Só um projeto por instância (`creation.project`); só o agente `devIos` tem fila. Não preenche responsável, prioridade, sprint nem
+  campos obrigatórios próprios do seu projeto (se o Jira exigir um, a criação falha com o erro e a proposta fica em *criação parada*).
+- Não atualiza cards quando o spec muda, não há coordenador, outros Devs nem outros provedores (fora do escopo).
+- Cada card criado e cada consulta custam um turno do modelo barato (Story + 2 Sub-Tasks = tipos, busca e 3 criações).
 
 ## Requisitos
 
@@ -173,7 +251,8 @@ src/replay-runner.ts        adaptador de demonstração
 src/queue.ts       fila de um por vez        src/actions.ts   máquina de estados dos botões
 src/timeline.ts    linha do tempo + fallback src/service.ts   tarefas, conversa, vigia do job, persistência
 src/server.ts      HTTP + SSE em 127.0.0.1
-src/agilista/      decide.ts (evento→ação, puro), boards.ts (mapa de colunas), executor.ts (idempotente), agilista.ts
+src/agilista/      proposal.ts (schema, plano de criação, parecidos), drafter.ts (redator sem ferramentas), creation.ts
+                   (criação retomável), initiatives.ts (grupos, aprovação), decide.ts (evento→ação, puro), boards.ts (mapa de colunas), executor.ts (idempotente), agilista.ts
                    (registro de eventos, merge), merge.ts (gh/glab), jira-client.ts (interface + fake), mcp-jira-client.ts
 ../factory-core/   código compartilhado com o slack-bot (ver abaixo)
 ```
@@ -225,7 +304,15 @@ Sem framework web (`node:http` + SSE), sem biblioteca de testes (`node:test`), s
 - Só um job por vez, mesmo com tarefas de repositórios diferentes (só há um repositório na fase 1).
 - Estado e conversas em `.state/painel.json` (texto de agente, sem criptografia; ignorado pelo git).
 
-## Pendências para uma pessoa
+## Pendências para uma pessoa (fase 3)
+
+Nada em `plugins/qubit/`, `factory/`, `.claude/` ou `CLAUDE.md` foi alterado. Para a fase 3:
+
+1. **Conferir no seu Jira** os tipos de issue (`Story`/`Sub-task` ou os nomes em português), campos obrigatórios do projeto e a
+   permissão de criar issues para o usuário do Atlassian MCP, e informar `creation` no `painel.config.json`.
+2. **Provar com um projeto de sandbox** o `createJiraIssue` com `parent` e `additional_fields.labels` (ver Limitações).
+
+## Pendências para uma pessoa (fase 2)
 
 Nenhuma mudança em `plugins/qubit/`, `factory/`, `.claude/` ou `CLAUDE.md` foi feita (agentes não podem). Para a fase 2:
 

@@ -16,8 +16,8 @@ button:focus-visible,textarea:focus-visible,a:focus-visible,.item:focus-visible{
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 button.danger{color:var(--bad);border-color:var(--bad)}
 .error{color:var(--bad);margin:0;font-size:13px}
-#queue{padding:8px 8px 16px}
-#queue h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:14px 8px 6px}
+#queue{padding:8px 8px 16px}#groups{padding:0}
+#queue h2,#groups h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:14px 8px 6px}
 .item{display:block;width:100%;text-align:left;border:1px solid transparent;border-radius:8px;padding:8px;background:none;cursor:pointer}
 .item:hover,.item[aria-current=true]{background:var(--bg);border-color:var(--line)}
 .item .t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -60,3 +60,14 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
 dialog form{display:flex;flex-direction:column;gap:8px}dialog h2{margin:0}
 .row{display:flex;gap:8px;justify-content:flex-end}
 .agilista{padding:6px 14px;font-size:13px}
+
+.prop{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.prop h3{margin:0;font-size:14px}
+.prop label{font-size:12px;color:var(--muted);display:block}
+.prop input[type=text]{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+.prop .sub{border:1px solid var(--line);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.prop .sub header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.prop pre{background:var(--code);border-radius:8px;padding:8px;font:12px ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:0;max-height:260px;overflow:auto}
+.prop .similar{border:1px solid var(--warn);color:var(--warn);border-radius:8px;padding:6px 8px;font-size:13px}
+.prop.closed{opacity:.7}
+.keys{font:12.5px ui-monospace,Menlo,monospace}
