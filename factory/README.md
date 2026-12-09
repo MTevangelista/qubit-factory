@@ -19,6 +19,7 @@ A stack vem de um **perfil** (`FACTORY_PROFILE` em `factory/config.sh`): `ios`, 
 ```
 
 Dashboard: `python3 -m http.server -d factory 8000` e abra http://localhost:8000/dashboard.html.
+Escritório (planta isométrica, uma sala por fase): http://localhost:8000/office.html. Para demo sem rodar job, toque um job terminado: `office.html?replay=<job-id>&speed=20` (esperas longas são encurtadas; `speed` padrão 20). Os dois leem os mesmos dados via `factory-data.js` (cópia do template, como o `dashboard.html`).
 
 ## O loop
 

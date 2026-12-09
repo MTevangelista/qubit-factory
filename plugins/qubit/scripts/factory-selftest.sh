@@ -102,9 +102,11 @@ check "guard_push.py existe e compila"     python3 -I -c 'import ast,sys;ast.par
 for s in factory-gates.sh factory-init.sh factory-selftest.sh factory-cleanup.sh; do
   check "$s executável e bash válido"       bash -c "test -x scripts/$s && bash -n scripts/$s"
 done
-for f in config.sh lessons.md backlog.md dashboard.html claude-md.md; do
+for f in config.sh lessons.md backlog.md dashboard.html office.html factory-data.js claude-md.md; do
   check "template $f existe" test -f "templates/$f"
 done
+check "factory-data.js é JS válido"          bash -c "command -v node >/dev/null && node --check templates/factory-data.js || true"
+check "dashboard e office usam factory-data.js" bash -c "grep -q 'src=\"factory-data.js\"' templates/dashboard.html && grep -q 'src=\"factory-data.js\"' templates/office.html"
 check "template config.sh é bash válido"   bash -n templates/config.sh
 check "template config.sh tem os marcadores" bash -c "grep -q __PROFILE__ templates/config.sh && grep -q __BASE__ templates/config.sh"
 
@@ -307,7 +309,7 @@ I="$(mktemp -d)"; N="$(mktemp -d)"; trap 'rm -rf "$T" "$I" "$N"' EXIT
 check "init sai 0 num repo novo"             exit_is 0 bash "$INIT" "$I"
 check "init detecta o perfil web"            grep -qx 'FACTORY_PROFILE="web"' "$I/factory/config.sh"
 check "init grava a branch base detectada"   grep -q '^FACTORY_BASE_BRANCH="main"' "$I/factory/config.sh"
-for f in factory/lessons.md factory/backlog.md factory/dashboard.html factory/jobs/.gitkeep CLAUDE.md; do
+for f in factory/lessons.md factory/backlog.md factory/dashboard.html factory/office.html factory/factory-data.js factory/jobs/.gitkeep CLAUDE.md; do
   check "init cria $f"                       test -f "$I/$f"
 done
 check "init ignora factory/jobs"             bash -c "cd '$I' && git check-ignore -q factory/jobs/001-x/job.json"
