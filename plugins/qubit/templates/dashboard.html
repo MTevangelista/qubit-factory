@@ -399,7 +399,7 @@ function segState(job, seg, isLast, group) {
   if (seg.phase === 'review' && es.some(e => e.status === 'failed' || e.status === 'error')) return 'bad';
   if (isLast && group === 'run' && seg.phase === 'review' && l.status !== 'failed' && pendingReviewers(job, seg).length) return 'run';
   switch (l.status) {
-    case 'started': return !isLast ? 'ok' : group === 'run' ? 'run' : group === 'attn' ? 'stop' : 'ok';
+    case 'started': return !isLast ? 'ok' : group === 'run' ? 'run' : job.status === 'approving' ? 'wait' : group === 'attn' ? 'stop' : 'ok';
     case 'failed': return 'bad';
     case 'error': return seg.phase === 'approve' ? 'esc' : 'bad';
     case 'waiting': return 'wait';
