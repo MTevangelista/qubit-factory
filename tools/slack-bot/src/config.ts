@@ -1,30 +1,20 @@
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseIdList, type AllowlistConfig } from "./allowlist.js";
+import type { PolicyContext } from "./policy.js";
 
 export interface Config extends AllowlistConfig {
   botToken: string;
   appToken: string;
   repo: string;
   pollMs: number;
-  allowedTools: string[];
+  /** Contexto da política de permissão (src/policy.ts). */
+  policy: PolicyContext;
   model: string;
   stateFile: string;
 }
 
-/** Padrão restrito: o que a fábrica precisa para rodar, sem WebFetch/WebSearch e sem bypass. */
-export const DEFAULT_ALLOWED_TOOLS = [
-  "Read", "Grep", "Glob", "Edit", "Write", "Agent", "Skill", "SendMessage",
-  "Bash(git:*)", "Bash(bash:*)", "Bash(gh:*)", "Bash(glab:*)",
-  "Bash(xcodebuild:*)", "Bash(xcrun:*)", "Bash(swift:*)", "Bash(swiftlint:*)",
-  "Bash(ls:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(sed:*)", "Bash(rg:*)",
-  "Bash(printf:*)", "Bash(mkdir:*)", "Bash(cd:*)", "Bash(pwd)", "Bash(date:*)", "Bash(wc:*)", "Bash(python3:*)",
-];
-
-export const DISALLOWED_TOOLS = [
-  "WebFetch", "WebSearch",
-  "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(sudo:*)", "Bash(rm -rf:*)", "Bash(curl:*)", "Bash(wget:*)",
-];
+export const DISALLOWED_TOOLS = ["WebFetch", "WebSearch"];
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const need = (k: string): string => {
@@ -47,11 +37,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const defaultRepo = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
   const repo = resolve(env.FACTORY_REPO?.trim() || defaultRepo);
   const poll = Number(env.POLL_INTERVAL_SECONDS || 5);
-  const extra = (env.QUBIT_ALLOWED_TOOLS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const pluginDirs = list(env.QUBIT_PLUGIN_DIR).map((d) => resolve(d));
+  const policy: PolicyContext = {
+    repo,
+    worktreeRoot: join(dirname(repo), `${basename(repo)}-factory`), // mesma regra de `factory-gates.sh info` (worktrees:)
+    pluginDirs,
+    extraTools: list(env.QUBIT_EXTRA_TOOLS),
+  };
   return {
     botToken, appToken, allowedUsers, allowedChannels, approvers, repo,
     pollMs: Math.max(2, Number.isFinite(poll) ? poll : 5) * 1000,
-    allowedTools: extra.length ? extra : DEFAULT_ALLOWED_TOOLS,
+    policy,
     // O orquestrador roda no modelo da sessão; a fábrica recomenda Sonnet 5.5 (os subagentes têm modelo fixo).
     stateFile: resolve(env.STATE_FILE?.trim() || fileURLToPath(new URL("../.state/runs.json", import.meta.url))),
     model: env.QUBIT_MODEL?.trim() || "claude-sonnet-5-5",

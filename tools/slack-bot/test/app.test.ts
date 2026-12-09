@@ -12,5 +12,5 @@ test("createApp monta os handlers sem conectar ao Slack", { skip: nodeOk ? false
     SLACK_BOT_TOKEN: "xoxb-fake", SLACK_APP_TOKEN: "xapp-fake",
     ALLOWED_USER_IDS: "U01AAA", ALLOWED_CHANNEL_IDS: "C01AAA", FACTORY_REPO: "/tmp",
   });
-  assert.ok(createApp(cfg, async () => ({ ok: true, text: "", denials: [] })));
+  assert.ok(createApp(cfg, async () => ({ ok: true, text: "", denials: [], policyDenials: [] })));
 });
