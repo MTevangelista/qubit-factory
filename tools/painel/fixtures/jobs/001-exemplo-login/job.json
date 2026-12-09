@@ -1,0 +1,11 @@
+{
+  "id": "001-exemplo-login",
+  "type": "feature",
+  "title": "Tela de login com validação de e-mail",
+  "status": "mr-open",
+  "round": 1,
+  "branch": "feat/001-exemplo-login",
+  "worktree": "",
+  "mr": "https://example.com/exemplo/ios/-/merge_requests/1",
+  "events": [{ "agent": "spec-writer" }, { "agent": "builder" }, { "agent": "reviewer-code" }, { "agent": "approver" }]
+}

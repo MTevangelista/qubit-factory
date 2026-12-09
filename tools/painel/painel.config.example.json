@@ -1,0 +1,12 @@
+{
+  "port": 4777,
+  "stateFile": ".state/painel.json",
+  "agents": {
+    "devIos": {
+      "repo": "/caminho/absoluto/do/repositorio-ios",
+      "model": "claude-sonnet-5-5",
+      "pluginDirs": [],
+      "extraTools": []
+    }
+  }
+}
