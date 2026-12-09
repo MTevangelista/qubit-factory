@@ -23,9 +23,6 @@
       "Bash(swift build:*)",
       "Bash(swift test:*)",
       "Bash(swiftlint:*)"
-    ],
-    "deny": [
-      "Bash(git push:*)"
     ]
   }
 }
