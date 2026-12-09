@@ -7,6 +7,16 @@
       "model": "claude-sonnet-5-5",
       "pluginDirs": [],
       "extraTools": []
+    },
+    "agilista": {
+      "enabled": false,
+      "client": "mcp",
+      "model": "claude-haiku-5-5",
+      "cloudId": "",
+      "mergePollMs": 60000,
+      "boards": {
+        "PP": { "andamento": "Em andamento", "review": "PP Code Review", "concluido": "Concluído" }
+      }
     }
   }
 }

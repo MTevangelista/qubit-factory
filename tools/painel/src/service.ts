@@ -6,6 +6,7 @@ import { listJobIds, readJob, statusLabel, type JobState } from "../../factory-c
 import {
   buildApprovePrompt, buildJobPrompt, buildReworkPrompt, isValidJobId, parseMention, parseNote,
 } from "../../factory-core/src/mention.js";
+import type { Agilista } from "./agilista/agilista.js";
 import { availableActions, type Actions, type TaskActivity } from "./actions.js";
 import { RunQueue } from "./queue.js";
 import { isTerminal, type ActivityEvent, type AgentRunner } from "./runner.js";
@@ -31,8 +32,9 @@ export interface RunRecord {
 export interface ChatMessage {
   n: number;
   at: string;
-  from: "pessoa" | "agente";
-  kind: "text" | "tool" | "status" | "result" | "error";
+  from: "pessoa" | "agente" | "agilista";
+  /** `jira` e `warning` são do agilista: ação no card e aviso de falha. */
+  kind: "text" | "tool" | "status" | "result" | "error" | "jira" | "warning";
   text: string;
   tool?: string;
 }
@@ -79,6 +81,10 @@ export interface PainelOptions {
   /** Arquivo de estado (JSON). Sem ele, tudo fica só na memória. */
   stateFile?: string;
   pollMs?: number;
+  /** Agilista (Jira). Sem ele, o painel é só o Dev iOS. */
+  agilista?: Agilista;
+  /** De quanto em quanto tempo conferir o MR dos jobs em mr-open. */
+  mergePollMs?: number;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -90,12 +96,46 @@ export class Painel {
   private readonly listeners = new Set<(taskId: string | null) => void>();
   private readonly active = new Map<string, { runnerId: string }>(); // runId -> runner
   private saveTimer: NodeJS.Timeout | null = null;
+  private mergeTimer: NodeJS.Timeout | null = null;
   private readonly pollMs: number;
 
   constructor(private readonly o: PainelOptions) {
     this.pollMs = o.pollMs ?? 1500;
     this.queue = new RunQueue((item) => void this.execute(item.taskId, item.id));
     this.load();
+    const ag = o.agilista;
+    if (ag) {
+      ag.onLine = (jobId, line) => {
+        const task = [...this.tasks.values()].find((t) => t.jobId === jobId);
+        if (!task) return;
+        this.say(task, "agilista", line.level === "warning" ? "warning" : "jira", line.text);
+        this.emit(task.id);
+      };
+      this.mergeTimer = setInterval(() => void this.checkMerges(), o.mergePollMs ?? 60_000);
+      this.mergeTimer.unref();
+    }
+  }
+
+  // ---------- agilista ----------
+
+  agilistaInfo(): { available: boolean; enabled: boolean; mode: string } {
+    const a = this.o.agilista;
+    return { available: !!a, enabled: a?.isEnabled ?? false, mode: a?.mode ?? "" };
+  }
+
+  setAgilistaEnabled(v: boolean): void {
+    if (!this.o.agilista) throw new UserError("O agilista não está configurado.");
+    this.o.agilista.setEnabled(v);
+    this.emit(null);
+  }
+
+  /** Confere o MR dos jobs do painel que estão em mr-open (o merge só chega ao job.json no cleanup). */
+  async checkMerges(): Promise<void> {
+    const a = this.o.agilista;
+    if (!a || !a.isEnabled) return;
+    for (const t of [...this.tasks.values()]) {
+      if (t.jobId) await a.checkMerge(t.jobId);
+    }
   }
 
   // ---------- consulta ----------
@@ -205,8 +245,12 @@ export class Painel {
     this.emit(taskId);
   }
 
+  /** Algo fora do painel mudou o que vai para o arquivo de estado (ex.: o registro do agilista). */
+  changed(): void { this.scheduleSave(); }
+
   /** Salva já (desligamento). */
   flush(): void {
+    if (this.mergeTimer) clearInterval(this.mergeTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     this.save();
@@ -267,6 +311,7 @@ export class Painel {
           offset = r.offset;
           if (r.events.length) {
             task.events.push(...r.events);
+            for (const ev of r.events) void this.o.agilista?.onEvent(ev);
             if (task.events.length > MAX_EVENTS) task.events.splice(0, task.events.length - MAX_EVENTS);
           }
         }
@@ -354,7 +399,7 @@ export class Painel {
     try {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ tasks: [...this.tasks.values()] }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ tasks: [...this.tasks.values()], ...(this.o.agilista ? { agilista: { enabled: this.o.agilista.isEnabled, processed: this.o.agilista.snapshot() } } : {}) }), { mode: 0o600 });
       renameSync(tmp, this.o.stateFile); // atômico
     } catch (e) {
       console.error("[state]", e);

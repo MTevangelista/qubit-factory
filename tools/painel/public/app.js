@@ -13,7 +13,20 @@ let loading = false, again = false;
 const OUTCOME = { done: 'concluída', failed: 'falhou', stopped: 'parada' };
 const JOB = { approving: 'aguardando você', 'needs-human': 'precisa de você', 'mr-open': 'MR aberto', merged: 'mergeada', failed: 'falhou' };
 
+function renderAgilista(a) {
+  const box = $('agilista');
+  box.replaceChildren();
+  box.hidden = !a.available;
+  if (!a.available) return;
+  const label = el('label', 'switch');
+  const cb = el('input'); cb.type = 'checkbox'; cb.checked = a.enabled;
+  cb.addEventListener('change', async () => { cb.disabled = true; try { await api('/api/agilista', { enabled: cb.checked }); } catch (e) { alert(e.message); } refresh(); });
+  label.append(cb, document.createTextNode(' Agilista (Jira)'));
+  box.append(label, el('span', 'muted', a.mode === 'fake' ? ' Jira simulado (replay)' : a.enabled ? ' ligado' : ' desligado'));
+}
+
 function renderQueue(s) {
+  renderAgilista(s.agilista || { available: false });
   $('agent-name').textContent = s.agent.name;
   $('agent-sub').textContent = s.agent.replay ? 'modo replay (demonstração, sem job real)' : '1 job por vez';
   const nav = $('queue');
@@ -64,7 +77,8 @@ function renderDetail(d) {
   const chatCard = el('section', 'card'); chatCard.append(el('h3', null, 'Conversa'));
   const chat = el('div', 'chat'); chat.setAttribute('role', 'log');
   for (const m of d.task.messages) {
-    const b = el('div', `msg ${m.from} ${m.from === 'agente' ? m.kind : ''}`);
+    const b = el('div', `msg ${m.from} ${m.from !== 'pessoa' ? m.kind : ''}`);
+    if (m.from === 'agilista') { b.append(el('b', null, m.kind === 'warning' ? 'Agilista · aviso ' : 'Agilista '), document.createTextNode(m.text)); chat.append(b); continue; }
     if (m.kind === 'tool') { b.append(el('b', null, m.tool + ' '), document.createTextNode(m.text)); } else b.textContent = m.text;
     chat.append(b);
   }

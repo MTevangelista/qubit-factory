@@ -10,7 +10,7 @@ import type { JobState } from "../src/jobs.js";
 
 const rec = { id: "r1", channel: "C01AAA", threadTs: "1.1", kind: "job" as const, startedAt: "2026-12-09T00:00:00Z" };
 const job = (status: string, mr = ""): JobState => ({
-  id: "001-login", type: "feature", title: "", status, round: 1, mr, branch: "", worktree: "", agentCalls: 0, lastAgent: "", gates: "",
+  id: "001-login", type: "feature", title: "", status, round: 1, mr, jira: "", branch: "", worktree: "", agentCalls: 0, lastAgent: "", gates: "",
 });
 
 test("RunStore: add, setJob, remove e arquivo ausente/corrompido", () => {

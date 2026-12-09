@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { query } from "@anthropic-ai/claude-agent-sdk";
-import { evaluateTool, type PolicyContext } from "../../factory-core/src/policy.js";
+import { query, type McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import { evaluateTool, type Decision, type PolicyContext } from "../../factory-core/src/policy.js";
 import { sanitizeLine } from "../../factory-core/src/mention.js";
 import { Feed, type ActivityEvent, type AgentRunner, type RunId } from "./runner.js";
 
@@ -44,7 +44,7 @@ export function mapSdkMessage(msg: unknown): ActivityEvent[] {
   return out;
 }
 
-type QueryFn = typeof query;
+export type QueryFn = typeof query;
 
 interface Run {
   id: RunId;
@@ -59,6 +59,11 @@ interface Run {
 export interface ClaudeCodeRunnerOptions {
   /** Política de permissão por repositório (a mesma do slack-bot: nada é aprovado por prompt, tudo passa por ela). */
   policyFor: (cwd: string) => PolicyContext;
+  /**
+   * Modo isolado (agilista): sem ferramentas nativas, sem arquivos de config, sem skills nem plugins; só as
+   * ferramentas de `mcpServers` (ou da conta) que `decide` liberar.
+   */
+  isolated?: { decide: (toolName: string, input: Record<string, unknown>, cwd: string) => Decision; mcpServers?: Record<string, McpServerConfig> };
   /** Troca o `query` do SDK (testes). */
   queryFn?: QueryFn;
 }
@@ -105,11 +110,29 @@ export class ClaudeCodeRunner implements AgentRunner {
     const abortController = new AbortController();
     run.abort = abortController;
     const policy = this.opts.policyFor(run.cwd);
+    const iso = this.opts.isolated;
     let terminal: ActivityEvent | null = null;
     try {
       for await (const msg of this.queryFn({
         prompt,
-        options: {
+        options: iso
+          ? {
+              cwd: run.cwd,
+              ...(run.model ? { model: run.model } : {}),
+              tools: [],
+              settingSources: [],
+              permissionMode: "default",
+              canUseTool: async (toolName, input) => {
+                const d = iso.decide(toolName, input, run.cwd);
+                if (d.allow) return { behavior: "allow", updatedInput: input };
+                run.feed.push({ type: "status", text: `negado pela política: ${toolName}: ${d.reason}` });
+                return { behavior: "deny", message: d.reason };
+              },
+              ...(iso.mcpServers ? { mcpServers: iso.mcpServers } : {}),
+              disallowedTools: DISALLOWED_TOOLS,
+              abortController,
+            }
+          : {
           cwd: run.cwd,
           ...(run.model ? { model: run.model } : {}),
           ...(run.sessionId ? { resume: run.sessionId } : {}),

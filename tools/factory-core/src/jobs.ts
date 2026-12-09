@@ -10,6 +10,8 @@ export interface JobState {
   status: string;
   round: number;
   mr: string;
+  /** Chave do card do Jira (ex.: PP-123) ou vazio. */
+  jira: string;
   branch: string;
   worktree: string;
   agentCalls: number;
@@ -58,6 +60,7 @@ export function parseJobJson(id: string, raw: string): JobState | null {
     status: str(j.status),
     round: typeof j.round === "number" ? j.round : 0,
     mr: str(j.mr),
+    jira: str(j.jira),
     branch: str(j.branch),
     worktree: str(j.worktree),
     agentCalls: events.length,

@@ -3,6 +3,7 @@
   "type": "feature",
   "title": "Tela de login com validação de e-mail",
   "status": "mr-open",
+  "jira": "DEMO-1",
   "round": 1,
   "branch": "feat/001-exemplo-login",
   "worktree": "",

@@ -1,6 +1,12 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Agilista, Ledger } from "./agilista/agilista.js";
+import { FakeJiraClient } from "./agilista/jira-client.js";
+import { CliMergeChecker, FakeMergeChecker } from "./agilista/merge.js";
+import { createMcpJiraClient } from "./agilista/mcp-jira-client.js";
+import { readAgilistaState } from "./agilista/state.js";
+import { readJob } from "../../factory-core/src/jobs.js";
 import { ClaudeCodeRunner } from "./claude-code-runner.js";
 import { loadConfig, policyFor, ROOT } from "./config.js";
 import { ReplayRunner } from "./replay-runner.js";
@@ -33,10 +39,33 @@ if (replay) {
   runner = new ClaudeCodeRunner({ policyFor: policyFor(cfg.devIos) });
 }
 
-const painel = new Painel({ repo, model: cfg.devIos.model, runner, ...(stateFile ? { stateFile } : {}) });
+// Agilista: no replay usa SEMPRE o Jira simulado (nunca toca o Jira real), com um mapa de colunas de demonstração
+// quando o config não tem um, e um MR que "é mergeado" alguns segundos depois de aparecer.
+let painel: Painel | undefined;
+let agilista: Agilista | undefined;
+let mergePollMs = 60_000;
+const ac = cfg.agilista ?? (replay ? { enabled: true, client: "fake" as const, model: "", mergePollMs: 3_000, boards: { "*": { andamento: "Em andamento", review: "Code Review", concluido: "Concluído" } } } : undefined);
+if (ac) {
+  const saved = readAgilistaState(stateFile);
+  const fake = replay || ac.client === "fake";
+  const stages = Object.values(ac.boards).flatMap((b) => [b.andamento, b.review, b.concluido]);
+  const client = fake
+    ? new FakeJiraClient({ statuses: [...new Set(["Backlog", ...stages])], initialStatus: "Backlog" })
+    : createMcpJiraClient({ model: ac.model, ...(ac.cloudId ? { cloudId: ac.cloudId } : {}), ...(ac.mcpServers ? { mcpServers: ac.mcpServers } : {}) });
+  mergePollMs = ac.mergePollMs;
+  agilista = new Agilista({
+    client, boards: ac.boards, mode: fake ? "fake" : "mcp",
+    enabled: replay ? true : saved.enabled ?? ac.enabled,
+    ledger: new Ledger(saved.processed, () => painel?.changed()),
+    mergeChecker: fake ? new FakeMergeChecker(replay ? 4_000 : 0) : new CliMergeChecker(),
+    readJob: (id) => readJob(repo, id),
+  });
+}
+painel = new Painel({ repo, model: cfg.devIos.model, runner, ...(stateFile ? { stateFile } : {}), ...(agilista ? { agilista, mergePollMs } : {}) });
 const server = createPainelServer(painel, { port: cfg.port, replay });
 server.listen(cfg.port, "127.0.0.1", () => {
   console.log(`Painel no ar: http://127.0.0.1:${cfg.port}${replay ? " (modo replay)" : ""}`);
+  if (agilista) console.log(`Agilista: ${agilista.isEnabled ? "ligado" : "desligado"} (${agilista.mode}${cfg.agilista ? "" : ", config de demonstração"})`);
   if (!replay) console.log(`Dev iOS · repo: ${repo} · modelo: ${cfg.devIos.model}`);
 });
 for (const sig of ["SIGINT", "SIGTERM"] as const) {

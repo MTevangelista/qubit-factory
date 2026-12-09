@@ -6,7 +6,7 @@ import { buildTimeline } from "../src/timeline.js";
 
 const ev = (phase: string, status: string, summary = ""): FactoryEvent => ({ job: "001-a", phase, status, summary, ts: "2026-12-09T14:00:00Z" });
 const job = (status: string, round = 0): JobState => ({
-  id: "001-a", type: "feature", title: "", status, round, mr: "", branch: "", worktree: "", agentCalls: 0, lastAgent: "", gates: "",
+  id: "001-a", type: "feature", title: "", status, round, mr: "", jira: "", branch: "", worktree: "", agentCalls: 0, lastAgent: "", gates: "",
 });
 
 test("com events.jsonl, a linha do tempo segue o log na ordem", () => {
