@@ -23,6 +23,7 @@ Cada perfil tem dois arquivos:
 |---|---|
 | `FACTORY_SETUP_CMD` | instalar dependências antes dos gates |
 | `FACTORY_LINT_CMD` / `FACTORY_FORMAT_CMD` / `FACTORY_TYPECHECK_CMD` | opcionais; se o binário não existir, o gate pula (ou falha com `FACTORY_REQUIRE_TOOLS=1`) |
+| `FACTORY_LINT_BIN` | opcional; binário que o gate confere quando `FACTORY_LINT_CMD` não começa por ele (ex.: o `ios` lista arquivos com `git` e passa a lista ao `swiftlint`) |
 | `FACTORY_BUILD_CMD` | opcional (linguagem interpretada não precisa) |
 | `FACTORY_TEST_CMD` | obrigatório; sem ele o gate falha |
 | `FACTORY_SOURCE_EXTS` | extensões de código-fonte, separadas por espaço; sem arquivos delas, o lint pula |
