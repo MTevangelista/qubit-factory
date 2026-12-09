@@ -1,0 +1,122 @@
+# qubit-slack-bot (spike)
+
+Um "teammate" no Slack para a software factory `/qubit`. Você marca o bot com a descrição do que construir, ele roda `/qubit <descrição>` neste repo, narra as fases na thread e, no fim, mostra os botões **Aprovar** e **Rework**.
+
+```
+Slack (@bot descrição) -> Bolt Socket Mode -> Claude Agent SDK (cwd = repo) -> /qubit
+        ^                                                                       |
+        +-- thread: fases lidas de factory/jobs/<id>/job.json (polling) <-------+
+        +-- botões: /qubit approve <id>  |  modal -> /qubit rework <id> <nota>
+```
+
+> **Precisa rodar num Mac com Xcode.** O perfil da fábrica é `ios` (build e testes via `xcodebuild` e simulador). Não dá para rodar na nuvem nem em Linux. O bot é um processo na sua máquina; Socket Mode não precisa de URL pública.
+
+## O que o spike faz
+
+- `app_mention` com uma descrição inicia um job e responde **na thread**.
+- Enquanto roda, lê `factory/jobs/<id>/job.json` a cada 5 s e posta mudanças de fase, rodada, agente e a linha do gate (`GATES: PASS`).
+- Ao terminar, posta o resultado. Se o job está em `approving` ou `needs-human`, mostra **Aprovar** (roda `/qubit approve <id>`, que abre o MR; o merge segue sendo seu) e **Rework** (modal pede a nota e roda `/qubit rework <id> <nota>`).
+- Um job por vez: a fábrica usa o simulador. Uma segunda menção durante um job recebe "já tem um job rodando".
+
+Fora do spike: cancelar job, fila, retomar jobs depois de reiniciar o bot, mostrar `/qubit status`. O log de eventos da fábrica está proposto em [`FACTORY-EVENTS.md`](FACTORY-EVENTS.md).
+
+## Requisitos
+
+- macOS com Xcode e o perfil `ios` funcionando (`bash plugins/qubit/scripts/factory-gates.sh info .`).
+- **Node 22.19 ou mais novo** (`.nvmrc` pede 22). O `@slack/bolt` 5 usa `undici` 8, que não carrega em Node 23.4 e anteriores à 22.19. Se `node -v` mostra 23.x antigo, instale o 22 LTS: `brew install node@22` ou `nvm install 22`.
+- Claude Code autenticado na máquina (`claude` já logado) ou `ANTHROPIC_API_KEY` no ambiente. O Agent SDK usa a mesma autenticação.
+- `gh` (ou `glab`) autenticado e remoto `origin`, que a fábrica precisa para publicar a branch e abrir o MR.
+
+## 1. Criar o app no Slack
+
+Num Slack corporativo, criar app pode exigir aprovação de um admin do workspace. Peça cedo.
+
+1. Abra <https://api.slack.com/apps> > **Create New App** > **From scratch**. Dê o nome (ex.: `qubit`) e escolha o workspace.
+2. **Socket Mode** (menu lateral): ligue **Enable Socket Mode**. O Slack pede para gerar um **App-Level Token**: nome `socket`, scope `connections:write`. Copie o token `xapp-...` (será o `SLACK_APP_TOKEN`).
+3. **OAuth & Permissions** > **Bot Token Scopes**, adicione:
+   - `app_mentions:read` (receber as menções)
+   - `chat:write` (postar e editar as próprias mensagens, inclusive as efêmeras)
+4. **Event Subscriptions**: ligue **Enable Events** e, em **Subscribe to bot events**, adicione `app_mention`. (Em Socket Mode não há Request URL.)
+5. **Interactivity & Shortcuts**: ligue **Interactivity** (botões e modal). Também sem URL em Socket Mode.
+6. **App Home** (opcional): dê um nome de exibição ao bot.
+7. **Install App** > **Install to Workspace** (ou peça ao admin). Copie o **Bot User OAuth Token** `xoxb-...` (será o `SLACK_BOT_TOKEN`).
+8. No canal onde o bot vai trabalhar: `/invite @qubit`. Funciona em canal público ou privado, mas o bot só ouve onde foi convidado.
+
+Se você mudar scopes ou eventos depois, reinstale o app (**Install App** > **Reinstall**).
+
+## 2. Descobrir os IDs para a allowlist
+
+- **User ID**: clique no perfil da pessoa > **⋯** > **Copiar ID do membro** (`U...`).
+- **Channel ID**: abra o canal > nome do canal no topo > rodapé da janela de detalhes (`C...`).
+
+## 3. Configurar e rodar
+
+```bash
+cd tools/slack-bot
+cp .env.example .env     # edite o .env: tokens e allowlists
+npm install
+npm test                 # parser, allowlist e leitura de jobs (não usa Slack)
+npm run typecheck
+npm start
+```
+
+`.env` (o `.env` está no `.gitignore`; o `.env.example` não tem valores):
+
+| Variável | Obrigatória | Para quê |
+|---|---|---|
+| `SLACK_BOT_TOKEN` | sim | `xoxb-...` |
+| `SLACK_APP_TOKEN` | sim | `xapp-...` (Socket Mode) |
+| `ALLOWED_USER_IDS` | sim | quem pode pedir jobs. Vazio: o bot **não sobe** |
+| `ALLOWED_CHANNEL_IDS` | sim | onde o bot responde. Vazio: o bot **não sobe** |
+| `APPROVER_USER_IDS` | não | quem pode clicar Aprovar/Rework. Vazio: os mesmos de `ALLOWED_USER_IDS` |
+| `FACTORY_REPO` | não | raiz do repo com `factory/`. Padrão: dois níveis acima do bot |
+| `QUBIT_MODEL` | não | modelo do orquestrador. Padrão `claude-sonnet-5-5` (o que `factory/README.md` recomenda) |
+| `QUBIT_ALLOWED_TOOLS` | não | substitui a lista de ferramentas liberadas (veja Segurança) |
+| `POLL_INTERVAL_SECONDS` | não | intervalo de leitura do estado do job (padrão 5) |
+
+Use a checkout **principal** do repo em `FACTORY_REPO` (onde `factory/config.sh` e `factory/jobs/` vivem), não um worktree do Claude. O `factory/config.sh` precisa estar commitado e com `FACTORY_SCHEME` preenchido, como em qualquer job da fábrica.
+
+Teste: no canal permitido, `@qubit --bug o login crasha com senha vazia`. O bot responde na thread. Prefixos aceitos no início: `--bug`, `--refactor`, `--feature` e uma chave de card (`ABC-123`).
+
+## Segurança
+
+- **Allowlist fail-closed**: pedir job exige usuário **e** canal da lista. Quem não está na lista não recebe resposta (só um `warn` no log). Os botões e o modal checam de novo, a cada clique, o usuário e o canal.
+- **Texto do Slack é não confiável**: o parser (`src/mention.ts`) remove menções e `<!channel>`, decodifica e limpa entidades, tira caracteres de controle e invisíveis, junta tudo numa linha e limita o tamanho. Rejeita texto que começa com `/`, flags que não sejam `--bug|--refactor|--feature` e as palavras `approve`, `rework`, `cleanup`, `init`, `next`, `status` no início, para o texto não virar outro comando da skill. Isso reduz o risco, não elimina: a descrição vira instrução para um agente. Por isso a camada abaixo importa.
+- **Aprovar e Rework** só aceitam `job-id` no formato da fábrica (`NNN-slug`) que existe em `factory/jobs/` e está num estado compatível. O `job-id` nunca vem do texto livre do usuário.
+- **Modo de permissão restrito**: o Agent SDK roda com `permissionMode: "dontAsk"` e uma lista fechada (`allowedTools`, em `src/config.ts`): leitura/edição, `Agent`, `Skill`, `git`, `gh`/`glab`, `xcodebuild`, `swift` e utilitários de shell. O que não está na lista é **negado** (nada de prompt, ninguém responde num bot) e aparece na thread como "N ações negadas". Nunca há `bypassPermissions`. `WebFetch`, `WebSearch`, `sudo`, `curl`, `wget`, `rm -rf` e force push estão em `disallowedTools`.
+- **Guarda da fábrica**: o SDK carrega `.claude/settings.json` (`settingSources: ["project","local"]`), então o hook `guard.sh` continua valendo.
+- **Tokens**: só no `.env`, que está ignorado pelo git. Nada é logado.
+- **Mensagens**: tudo que vem do agente ou de arquivo é escapado antes de entrar no mrkdwn, sem menções nem links forjados.
+
+### Limitações que você precisa saber
+
+1. **`Bash(bash:*)` é largo.** A fábrica precisa rodar scripts (`bash plugins/qubit/scripts/...`), mas liberar `bash:*` deixa o agente rodar qualquer coisa por ele. O spike aceita isso porque a guarda e o allowlist limitam quem chama. Para endurecer, use `QUBIT_ALLOWED_TOOLS` com padrões exatos (`Bash(bash plugins/qubit/scripts/factory-gates.sh:*)`, etc.) e veja na thread o que for negado.
+2. **`.claude/settings.json` nega `Bash(git push:*)`.** Uma regra de `deny` vence qualquer `allow`, mesmo no bot. A fábrica faz push da branch do job (INIT, depois de cada commit e no MR), então **o job vai parar em `needs-human` no INIT** enquanto essa regra existir. Isso é configuração do projeto (`.claude/`), que o spike não altera: remova ou troque a regra (a guarda `guard.sh` já bloqueia force push e push na branch base) ou faça os pushes à mão. Confirme rodando o primeiro job com atenção.
+3. **Estado só em memória**: reiniciar o bot no meio de um job perde o acompanhamento da thread (o job em si pode ter morrido junto com o processo). Reinicie com o canal e o job em mente: `/qubit status` no Claude Code mostra o que ficou.
+4. Jobs de horas ocupam o processo todo, e o bot atende um por vez.
+
+## Estrutura
+
+```
+src/index.ts      sobe o app (dotenv + Socket Mode)
+src/app.ts        handlers: app_mention, botões, modal; um job por vez; watcher de fase
+src/config.ts     env, allowlists, lista de ferramentas do agente
+src/allowlist.ts  isAllowed / isApprover (fail-closed)
+src/mention.ts    parser e saneamento do texto, validação de job-id, prompts
+src/jobs.ts       leitura de factory/jobs/<id>/job.json e descrição das mudanças
+src/runner.ts     Claude Agent SDK query() em modo restrito
+src/messages.ts   blocos do Slack (botões, modal) e escape
+test/             node:test, sem Slack
+```
+
+## O que foi testado, e o que não
+
+Testado (`npm test`, `npm run typecheck`, `npm run build`): parser da menção (flags, links, `<!channel>`, controles, tamanho, palavras reservadas), validação de `job-id`, allowlist (fail-closed, aprovadores), `loadConfig` (recusa subir sem allowlist ou com token no formato errado), leitura e descrição do estado do job a partir de arquivos de exemplo.
+
+**Não testado** (precisa de Slack real, Claude autenticado e um job de verdade):
+
+- conexão Socket Mode, recebimento de `app_mention`, posts na thread;
+- botões, `chat.update`, modal e `views.open`/submissão;
+- a chamada real ao Agent SDK: se `/qubit` é resolvido como skill com `skills: "all"` + `settingSources`, o comportamento do modo `dontAsk` com a lista de ferramentas e o que ele nega num job completo;
+- o formato real do `job.json` em jobs longos e o impacto do polling;
+- `createApp` na máquina em que foi escrito: o teste foi **pulado** porque lá o Node é 23.4 (abaixo de 22.19, exigido pelo undici do Bolt). Rode `npm test` no Node 22+ para ele executar.
