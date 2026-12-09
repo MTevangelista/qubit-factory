@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel de agentes</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side" aria-label="Agente e fila">
+    <header class="agent">
+      <span class="avatar" aria-hidden="true">iOS</span>
+      <div><h1 id="agent-name">Dev iOS</h1><p id="agent-sub" class="muted">1 job por vez</p></div>
+    </header>
+    <form id="new-task" class="new">
+      <label for="desc" class="sr">Nova tarefa para o Dev iOS</label>
+      <textarea id="desc" rows="3" maxlength="1500" placeholder="Descreva a tarefa (vira /qubit …). Ex.: --bug o login trava com senha vazia" required></textarea>
+      <button type="submit" class="primary">Enviar ao Dev iOS</button>
+      <p id="new-error" class="error" role="alert" hidden></p>
+    </form>
+    <nav id="queue" aria-label="Fila do Dev iOS"></nav>
+  </aside>
+  <main class="main" id="main" aria-live="polite">
+    <p class="empty">Escolha uma tarefa na fila ou envie uma nova.</p>
+  </main>
+</div>
+<dialog id="rework-dialog">
+  <form method="dialog" id="rework-form">
+    <h2>Pedir ajuste</h2>
+    <label for="note">O que o Dev iOS deve mudar?</label>
+    <textarea id="note" rows="4" maxlength="1000" required></textarea>
+    <p id="rework-error" class="error" role="alert" hidden></p>
+    <div class="row"><button type="button" id="rework-cancel">Cancelar</button><button type="submit" class="primary">Enviar ajuste</button></div>
+  </form>
+</dialog>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

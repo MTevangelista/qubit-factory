@@ -1,0 +1,19 @@
+{"job": "001-exemplo-login", "phase": "init", "status": "started", "summary": "preparando o job", "ts": "2026-12-09T14:00:00Z"}
+{"job": "001-exemplo-login", "phase": "init", "status": "done", "summary": "worktree e branch criados", "ts": "2026-12-09T14:00:05Z"}
+{"job": "001-exemplo-login", "phase": "spec", "status": "started", "summary": "escrevendo o spec", "ts": "2026-12-09T14:00:08Z"}
+{"job": "001-exemplo-login", "phase": "spec", "status": "done", "summary": "spec com 4 critérios de aceitação", "ts": "2026-12-09T14:00:48Z"}
+{"job": "001-exemplo-login", "phase": "build", "status": "started", "summary": "rodada 1", "ts": "2026-12-09T14:00:51Z"}
+{"job": "001-exemplo-login", "phase": "build", "status": "passed", "summary": "rodada 1: LoginView e testes", "ts": "2026-12-09T14:05:51Z"}
+{"job": "001-exemplo-login", "phase": "gates", "status": "started", "summary": "rodada 1", "ts": "2026-12-09T14:05:55Z"}
+{"job": "001-exemplo-login", "phase": "gates", "status": "passed", "summary": "rodada 1: GATES: PASS", "ts": "2026-12-09T14:07:55Z"}
+{"job": "001-exemplo-login", "phase": "review", "status": "started", "summary": "5 revisores", "ts": "2026-12-09T14:08:00Z"}
+{"job": "001-exemplo-login", "phase": "review", "status": "passed", "summary": "reviewer-code: sem achados", "ts": "2026-12-09T14:09:00Z"}
+{"job": "001-exemplo-login", "phase": "review", "status": "passed", "summary": "reviewer-security: sem achados", "ts": "2026-12-09T14:09:20Z"}
+{"job": "001-exemplo-login", "phase": "review", "status": "passed", "summary": "reviewer-tests: sem achados", "ts": "2026-12-09T14:09:40Z"}
+{"job": "001-exemplo-login", "phase": "review", "status": "passed", "summary": "reviewer-ui: sem achados", "ts": "2026-12-09T14:10:00Z"}
+{"job": "001-exemplo-login", "phase": "review", "status": "passed", "summary": "reviewer-ux: sem achados", "ts": "2026-12-09T14:10:20Z"}
+{"job": "001-exemplo-login", "phase": "approve", "status": "started", "summary": "rodada 1", "ts": "2026-12-09T14:10:25Z"}
+{"job": "001-exemplo-login", "phase": "approve", "status": "waiting", "summary": "APPROVE: 4 de 4 critérios atendidos, aguardando a pessoa", "ts": "2026-12-09T14:10:55Z"}
+{"job": "001-exemplo-login", "phase": "mr", "status": "started", "summary": "abrindo o MR", "ts": "2026-12-09T14:11:55Z"}
+{"job": "001-exemplo-login", "phase": "mr", "status": "done", "summary": "MR aberto", "ts": "2026-12-09T14:11:59Z"}
+{"job": "001-exemplo-login", "phase": "learn", "status": "done", "summary": "nenhuma lição nova", "ts": "2026-12-09T14:12:09Z"}
