@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import { parseBoards, type Boards } from "./agilista/boards.js";
 import type { PolicyContext } from "../../factory-core/src/policy.js";
 
 export interface DevIosConfig {
@@ -10,15 +12,32 @@ export interface DevIosConfig {
   extraTools: string[];
 }
 
+export interface AgilistaConfig {
+  /** Estado inicial da chave liga/desliga (a escolha feita na interface fica no arquivo de estado e vence). */
+  enabled: boolean;
+  /** `mcp` = Atlassian MCP pelo runner do Claude Code; `fake` = Jira em memória (só demonstração). */
+  client: "mcp" | "fake";
+  model: string;
+  cloudId?: string;
+  mcpServers?: Record<string, McpServerConfig>;
+  /** Mapa de colunas por board (chave do projeto, ou `*`). */
+  boards: Boards;
+  mergePollMs: number;
+}
+
 export interface PainelConfig {
   port: number;
   stateFile: string;
   devIos: DevIosConfig;
+  /** Ausente = sem agilista (sem chave na interface). */
+  agilista?: AgilistaConfig;
 }
 
 export const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 export const DEFAULT_CONFIG_PATH = join(ROOT, "painel.config.json");
 const DEFAULT_MODEL = "claude-sonnet-5-5"; // a fábrica recomenda Sonnet 5.5 para o orquestrador
+const DEFAULT_AGILISTA_MODEL = "claude-haiku-5-5"; // modelo barato: o agilista só transporta chamadas ao Jira
+const MIN_MERGE_POLL_MS = 5_000;
 
 const strList = (v: unknown, name: string): string[] => {
   if (v === undefined) return [];
@@ -46,9 +65,11 @@ export function parseConfig(raw: unknown, opts: { baseDir?: string; needRepo?: b
   const repo = repoRaw ? resolve(repoRaw) : "";
   if (needRepo && !(existsSync(repo) && statSync(repo).isDirectory())) throw new Error(`agents.devIos.repo não existe: ${repo}`);
   const model = typeof d?.model === "string" && d.model.trim() ? d.model.trim() : DEFAULT_MODEL;
+  const agilista = parseAgilista(agents.agilista);
   return {
     port,
     stateFile: resolve(baseDir, stateFile),
+    ...(agilista ? { agilista } : {}),
     devIos: {
       repo, model,
       pluginDirs: strList(d?.pluginDirs, "agents.devIos.pluginDirs").map((p) => resolve(p)),
@@ -79,4 +100,27 @@ export function policyFor(cfg: DevIosConfig): (cwd: string) => PolicyContext {
     pluginDirs: cfg.pluginDirs,
     extraTools: cfg.extraTools,
   });
+}
+
+function parseAgilista(raw: unknown): AgilistaConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null) throw new Error("agents.agilista deve ser um objeto");
+  const a = raw as Record<string, unknown>;
+  if (a.enabled !== undefined && typeof a.enabled !== "boolean") throw new Error("agents.agilista.enabled deve ser true ou false");
+  const client = a.client === undefined ? "mcp" : a.client;
+  if (client !== "mcp" && client !== "fake") throw new Error('agents.agilista.client deve ser "mcp" ou "fake"');
+  const model = typeof a.model === "string" && a.model.trim() ? a.model.trim() : DEFAULT_AGILISTA_MODEL;
+  const poll = a.mergePollMs === undefined ? 60_000 : a.mergePollMs;
+  if (typeof poll !== "number" || !Number.isInteger(poll) || poll < MIN_MERGE_POLL_MS) throw new Error(`agents.agilista.mergePollMs deve ser um inteiro de pelo menos ${MIN_MERGE_POLL_MS}`);
+  if (a.cloudId !== undefined && a.cloudId !== "" && (typeof a.cloudId !== "string" || !/^[\w.-]{1,80}$/.test(a.cloudId))) throw new Error("agents.agilista.cloudId inválido");
+  if (a.mcpServers !== undefined && (typeof a.mcpServers !== "object" || a.mcpServers === null || Array.isArray(a.mcpServers))) throw new Error("agents.agilista.mcpServers deve ser um objeto");
+  return {
+    enabled: a.enabled ?? false,
+    client,
+    model,
+    mergePollMs: poll,
+    boards: parseBoards(a.boards, "agents.agilista.boards"),
+    ...(typeof a.cloudId === "string" && a.cloudId ? { cloudId: a.cloudId } : {}),
+    ...(a.mcpServers ? { mcpServers: a.mcpServers as Record<string, McpServerConfig> } : {}),
+  };
 }

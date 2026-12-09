@@ -41,6 +41,9 @@ button.danger{color:var(--bad);border-color:var(--bad)}
 .msg.tool{font:12.5px ui-monospace,Menlo,monospace;background:var(--code);color:var(--muted)}
 .msg.tool b{color:var(--ink)}
 .msg.status{font-style:italic;color:var(--muted)}
+.msg.agilista{align-self:flex-start;background:var(--bg);border:1px dashed var(--accent)}
+.msg.agilista.warning{border-color:var(--warn,#b7791f);color:var(--warn,#b7791f)}
+.switch{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .msg.error{color:var(--bad);border-color:var(--bad)}
 .msg.result{border-color:var(--ok)}
 .tl{list-style:none;margin:0;padding:0}
@@ -56,3 +59,4 @@ dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);co
 dialog::backdrop{background:rgba(0,0,0,.4)}
 dialog form{display:flex;flex-direction:column;gap:8px}dialog h2{margin:0}
 .row{display:flex;gap:8px;justify-content:flex-end}
+.agilista{padding:6px 14px;font-size:13px}

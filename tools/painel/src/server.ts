@@ -70,7 +70,7 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
         res.end(readFileSync(join(PUBLIC, st[0])));
         return;
       }
-      if (path === "/api/state") { send(res, 200, { agent: { name: opts.agentName ?? "Dev iOS", replay: !!opts.replay }, ...painel.list() }); return; }
+      if (path === "/api/state") { send(res, 200, { agent: { name: opts.agentName ?? "Dev iOS", replay: !!opts.replay }, agilista: painel.agilistaInfo(), ...painel.list() }); return; }
       const m = /^\/api\/tasks\/([^/]+)$/.exec(path);
       if (m) {
         const d = TASK_ID.test(m[1]!) ? painel.detail(m[1]!) : null;
@@ -91,6 +91,12 @@ export function createPainelServer(painel: Painel, opts: ServerOptions): Server 
       if (path === "/api/tasks") {
         const task = painel.createTask(typeof body.description === "string" ? body.description : "");
         send(res, 201, { id: task.id });
+        return;
+      }
+      if (path === "/api/agilista") {
+        if (typeof body.enabled !== "boolean") throw new UserError("Informe enabled: true ou false.");
+        painel.setAgilistaEnabled(body.enabled);
+        send(res, 200, painel.agilistaInfo());
         return;
       }
       const m = /^\/api\/tasks\/([^/]+)\/(stop|approve|rework)$/.exec(path);
