@@ -73,7 +73,7 @@ INIT (worktree + push da branch + baseline) -> SPEC -> BUILD -> GATES --FAIL--> 
 - **Baseline:** o estado antes do job é registrado; o builder só responde pelo que piorou.
 - **Revisores independentes:** não leem `build.md`; rodam o código e conferem o diff.
 - **Tipos de job:** bug exige teste que falha antes e passa depois; refactor exige caracterização antes e proíbe alterar testes existentes.
-- **Custo:** `max_rounds` e `max_agent_calls` por job (`factory/config.sh`), registro de cada chamada em `job.json`.
+- **Custo:** `max_rounds` e `max_agent_calls` por job (`factory/config.sh`). Cada chamada de agente é registrada em `job.json` (`events`) pelo helper `plugins/qubit/scripts/factory-agent-call.sh`, que o orquestrador roda antes de todo spawn: ele lê modelo e effort do frontmatter do agente, grava o item de forma atômica (com `flock`) e **recusa a chamada (exit 3) quando o teto foi atingido**, então o limite não depende de o orquestrador lembrar de contar. Só o `learner` passa do teto (`--force`).
 - **Guarda** (`plugins/qubit/hooks/guard.sh` + `guard_push.py`): bloqueia force push, push na branch base, `rm -rf` amplo e edição de gates/hooks/config/perfis dentro de worktrees.
 - **Resiliência:** revisor sem arquivo válido roda de novo uma vez, depois escala; push que falha tem uma nova tentativa; conflito com a branch base tem uma tentativa de integração pelo builder (merge de `origin/<base>`, nunca rebase), depois escala.
 - **Contexto do orquestrador:** cada agente termina com um bloco `RELATÓRIO` de até 15 linhas; o orquestrador decide por ele e pela primeira linha dos arquivos, sem ler spec, build, reviews nem decision inteiros. Ele também não manda mensagens de "já acabou?" para agentes em andamento.
@@ -81,7 +81,7 @@ INIT (worktree + push da branch + baseline) -> SPEC -> BUILD -> GATES --FAIL--> 
 - **Memória:** achados repetidos em 2+ jobs viram linha em `lessons.md` (o `learner` propõe, o orquestrador grava).
 - **Autoteste:** `bash plugins/qubit/scripts/factory-selftest.sh` valida agentes, perfis, formatos de veredito, hook e gates sem gastar nenhuma chamada de LLM. Rode depois de mexer em qualquer prompt.
 - **Estado:** `factory/jobs/` é local e ignorado pelo git; worktrees ficam em `../<repo>-factory/`.
-- **Log de eventos:** cada job grava `factory/jobs/<id>/events.jsonl`, um JSON por linha, só append, escrito pelo orquestrador via `plugins/qubit/scripts/factory-event.sh` a cada transição (init, spec, build, gates, cada revisor, approver, MR, aprendizado, limpeza, falhas e escalações). Veja [Log de eventos](#log-de-eventos).
+- **Log de eventos:** cada job grava `factory/jobs/<id>/events.jsonl`, um JSON por linha, só append, escrito pelo orquestrador via `plugins/qubit/scripts/factory-event.sh` a cada transição (init, spec, build, gates, cada revisor, approver, MR, aprendizado, limpeza, falhas e escalações; fases longas têm `started` e fim). Veja [Log de eventos](#log-de-eventos).
 - **Plugin:** o código da fábrica fica em `plugins/qubit/`; o projeto guarda só `factory/` e a seção do `CLAUDE.md`. Para outro projeto: instale o plugin e rode `/qubit init` (detalhes no `README.md` da raiz).
 
 ## Log de eventos
@@ -103,6 +103,7 @@ INIT (worktree + push da branch + baseline) -> SPEC -> BUILD -> GATES --FAIL--> 
 - Quem escreve: só o orquestrador, com `bash plugins/qubit/scripts/factory-event.sh <repo> <job-id> <phase> <status> "<resumo>"`. O helper valida `phase` e `status`, tira quebras de linha e grava a linha numa única escrita `O_APPEND`. Nunca falha o job: erro vira aviso no stderr.
 - Quem lê: faz `tail` do arquivo (guarde o offset em bytes). Jobs anteriores ao log não têm o arquivo; leia `job.json` para eles.
 - O arquivo fica com o job (local e ignorado pelo git) e sobrevive ao `/qubit cleanup`.
+- Fases com início e fim: `init` (`started`, `done`/`error`), `spec` (`started`, `done`/`error`), `build` (`started`, `passed`/`failed` por rodada), `gates` (`started`, `passed`/`failed`), `review` (`started`, um `passed`/`failed` por revisor), `approve` (`started`, depois `waiting` no `APPROVE` ou `error` no `ESCALATE`), `mr`, `learn`, `cleanup`.
 - Não é chamada de agente: não entra em `events` do `job.json` nem em `max_agent_calls`.
 
 ## Limites conhecidos
