@@ -56,3 +56,31 @@ export const draft = () => ({
     { agent: "devIos", title: "Fallback para senha", description: "Cair na senha quando falhar." },
   ],
 });
+
+// ---------- fase 4: vários agentes ----------
+import { mkdirSync as mkdirSyncP4, writeFileSync as writeFileSyncP4 } from "node:fs";
+import { inspectAgent, type AgentSpec } from "../src/agents.js";
+import { Team, type TeamOptions } from "../src/team.js";
+
+/** Repositório de teste com a fábrica "instalada" (só o factory/config.sh, de onde sai o perfil). */
+export function factoryRepo(profile = "generic"): string {
+  const repo = tmpRepo();
+  mkdirSyncP4(join(repo, "factory"), { recursive: true });
+  writeFileSyncP4(join(repo, "factory", "config.sh"), `FACTORY_PROFILE="${profile}"\n`);
+  return repo;
+}
+
+export interface TeamAgent { id: string; name?: string; group?: string; profile?: string; repo?: string }
+
+/** Time de teste: um FakeRunner e um repositório por agente. */
+export function makeTeam(agents: TeamAgent[], extra: Partial<TeamOptions> = {}) {
+  const runners = new Map<string, FakeRunner>();
+  const specs: AgentSpec[] = agents.map((a) => inspectAgent({
+    id: a.id, name: a.name ?? a.id, repo: a.repo ?? factoryRepo(a.profile), model: "m", pluginDirs: [], extraTools: [],
+    ...(a.group ? { exclusiveGroup: a.group } : {}),
+  }));
+  const team = Team.create({ agents: specs, runnerFor: (s) => { const r = new FakeRunner(); runners.set(s.id, r); return r; }, pollMs: 15, ...extra });
+  const repo = (id: string) => specs.find((s) => s.id === id)!.repo;
+  const started = (id: string) => runners.get(id)?.started.length ?? 0;
+  return { team, runners, specs, repo, started };
+}

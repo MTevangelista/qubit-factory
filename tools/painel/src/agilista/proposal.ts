@@ -36,9 +36,9 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function onlyKeys(o: Record<string, unknown>, allowed: string[], where: string): string | null {
+export function onlyKeys(o: Record<string, unknown>, allowed: string[], where: string): string | null {
   const extra = Object.keys(o).filter((k) => !allowed.includes(k));
   return extra.length ? `${where}: campos não permitidos: ${extra.join(", ")}` : null;
 }
@@ -46,7 +46,7 @@ function onlyKeys(o: Record<string, unknown>, allowed: string[], where: string):
 
 const CONTROL = new RegExp("[\\u0000-\\u0009\\u000b-\\u001f\\u007f\\u2028\\u2029\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]");
 
-function text(v: unknown, where: string, max: number, multiline: boolean): Parsed<string> {
+export function text(v: unknown, where: string, max: number, multiline: boolean): Parsed<string> {
   if (typeof v !== "string") return fail(`${where}: deve ser texto`);
   const s = v.replace(/\r\n?/g, "\n").trim();
   if (!s) return fail(`${where}: não pode ficar vazio`);

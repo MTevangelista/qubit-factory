@@ -29,6 +29,17 @@ export class Ledger {
   }
 }
 
+/**
+ * De onde vem um job. Com vários agentes (cada um num repositório), o id do job pode se repetir entre repositórios:
+ * `ns` prefixa a chave do registro de eventos já processados (vazio para o agente `devIos`, que mantém as chaves
+ * antigas), `readJob` lê o job.json do repositório certo e `onLine` entrega a linha à conversa certa.
+ */
+export interface AgentCtx {
+  ns: string;
+  readJob: (jobId: string) => JobState | null;
+  onLine?: (jobId: string, line: AgilistaLine) => void;
+}
+
 export interface AgilistaOptions {
   client: JiraClient;
   boards: Boards;
@@ -65,47 +76,50 @@ export class Agilista {
   snapshot(): Record<string, string[]> { return this.o.ledger.snapshot(); }
 
   /** Evento novo do events.jsonl. Resolve quando o processamento acabou (testes); o painel não espera. */
-  onEvent(e: FactoryEvent): Promise<void> {
+  onEvent(e: FactoryEvent, ctx?: AgentCtx): Promise<void> {
+    const ns = ctx?.ns ?? "";
+    const readJob = ctx?.readJob ?? this.o.readJob;
     return this.enqueue(async () => {
       if (!this.enabled) return;
       const id = eventId(e);
-      if (this.o.ledger.has(e.job, id)) return;
-      let job = this.o.readJob(e.job);
+      if (this.o.ledger.has(ns + e.job, id)) return;
+      let job = readJob(e.job);
       if (e.phase === "mr" && e.status === "done" && job && !job.mr) {
         for (let waited = 0; waited < (this.o.mrWaitMs ?? 3000) && !job.mr; waited += 200) {
           await new Promise((r) => setTimeout(r, 200));
-          job = this.o.readJob(e.job) ?? job;
+          job = readJob(e.job) ?? job;
         }
       }
       const actions = decideForEvent(e, job);
-      this.o.ledger.add(e.job, id); // antes de executar: no máximo uma vez, mesmo se o painel cair no meio
-      await this.run(e.job, actions);
+      this.o.ledger.add(ns + e.job, id); // antes de executar: no máximo uma vez, mesmo se o painel cair no meio
+      await this.run(e.job, actions, ctx);
     });
   }
 
   /** Job em mr-open: se o MR já foi mergeado, o card vai para concluído (uma vez só). Falha de consulta ou do Jira tenta de novo no próximo ciclo. */
-  checkMerge(jobId: string): Promise<void> {
+  checkMerge(jobId: string, ctx?: AgentCtx): Promise<void> {
+    const ns = ctx?.ns ?? "";
     return this.enqueue(async () => {
       if (!this.enabled) return;
-      const job = this.o.readJob(jobId);
+      const job = (ctx?.readJob ?? this.o.readJob)(jobId);
       if (!job || job.status !== "mr-open" || !/^https?:\/\//i.test(job.mr)) return;
       const id = `merge|${job.mr}`;
-      if (this.o.ledger.has(jobId, id)) return;
+      if (this.o.ledger.has(ns + jobId, id)) return;
       const actions = decideForMerge(job);
       if (!actions.length) return;
       if ((await this.o.mergeChecker.state(job.mr)) !== "merged") return;
-      const failed = await this.run(jobId, actions);
-      if (!failed) this.o.ledger.add(jobId, id);
+      const failed = await this.run(jobId, actions, ctx);
+      if (!failed) this.o.ledger.add(ns + jobId, id);
     });
   }
 
   /** @returns true se alguma ação falhou. */
-  private async run(jobId: string, actions: JiraAction[]): Promise<boolean> {
+  private async run(jobId: string, actions: JiraAction[], ctx?: AgentCtx): Promise<boolean> {
     let failed = false;
     for (const a of actions) {
       const r = await executeAction(this.o.client, a, this.o.boards);
       if (r.outcome === "warning") failed = true;
-      this.onLine(jobId, { level: r.outcome === "warning" ? "warning" : "action", text: r.text });
+      (ctx?.onLine ?? this.onLine)(jobId, { level: r.outcome === "warning" ? "warning" : "action", text: r.text });
     }
     return failed;
   }

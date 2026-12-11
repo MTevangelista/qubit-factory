@@ -2,12 +2,11 @@
   "port": 4777,
   "stateFile": ".state/painel.json",
   "agents": {
-    "devIos": {
-      "repo": "/caminho/absoluto/do/repositorio-ios",
-      "model": "claude-sonnet-5-5",
-      "pluginDirs": [],
-      "extraTools": []
-    },
+    "devs": [
+      { "id": "backend", "name": "Dev Backend", "repo": "/caminho/absoluto/do/repositorio-backend", "model": "claude-sonnet-5-5", "pluginDirs": [], "extraTools": [] },
+      { "id": "ios", "name": "Dev iOS", "repo": "/caminho/absoluto/do/repositorio-ios", "model": "claude-sonnet-5-5", "pluginDirs": [], "extraTools": [], "exclusiveGroup": "ios-simulator" }
+    ],
+    "coordinator": { "model": "claude-haiku-5-5" },
     "agilista": {
       "enabled": false,
       "client": "mcp",

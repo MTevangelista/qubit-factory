@@ -205,6 +205,12 @@ export class Initiatives {
     return taskId;
   }
 
+  /** O coordenador (fase 4) colocou a Sub-Task na fila: a oferta daqui não deve colocá-la de novo. */
+  markQueued(groupId: string, proposalId: string, slot: string, taskId: string): void {
+    const { p } = this.find(groupId, proposalId);
+    if (!p.queued[slot]) { p.queued[slot] = taskId; this.onChange(); }
+  }
+
   // ---------- internos ----------
 
   private find(groupId: string, proposalId: string): { g: Group; p: Proposal } {

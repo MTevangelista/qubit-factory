@@ -97,9 +97,10 @@ export class RunnerDrafter implements Drafter {
   }
 }
 
-/** Redator de demonstração (replay): proposta fixa a partir da descrição, sem modelo. */
+/** Redator de demonstração (replay): proposta fixa a partir da descrição, sem modelo. Uma Sub-Task por agente. */
 export class CannedDrafter implements Drafter {
-  constructor(private readonly agent: string) {}
+  private readonly agents: string[];
+  constructor(agents: string | string[]) { this.agents = Array.isArray(agents) ? agents : [agents]; }
   async draft(req: DraftRequest): Promise<Parsed<ProposalContent>> {
     const title = req.initiative.split("\n")[0]!.slice(0, 120);
     const suffix = req.note ? ` (ajustado: ${req.note.slice(0, 60)})` : "";
@@ -108,7 +109,7 @@ export class CannedDrafter implements Drafter {
         title: `${title}${suffix}`, description: `Entregar: ${req.initiative.slice(0, 600)}`,
         acceptanceCriteria: ["O fluxo funciona de ponta a ponta no app", "Há testes automatizados cobrindo o fluxo"],
       },
-      subtasks: [{ agent: this.agent, title: `Implementar no app: ${title.slice(0, 100)}`, description: `Implementar a parte do app da iniciativa:\n${req.initiative.slice(0, 600)}` }],
-    }, { agents: [this.agent], withIds: false });
+      subtasks: this.agents.map((agent) => ({ agent, title: `Implementar (${agent}): ${title.slice(0, 100)}`, description: `Implementar a parte de ${agent} da iniciativa:\n${req.initiative.slice(0, 600)}` })),
+    }, { agents: this.agents, withIds: false });
   }
 }
