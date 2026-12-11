@@ -99,7 +99,7 @@ if [[ -f ../../.claude-plugin/marketplace.json ]]; then
 fi
 check "guard.sh executável"                test -x hooks/guard.sh
 check "guard_push.py existe e compila"     python3 -I -c 'import ast,sys;ast.parse(open(sys.argv[1]).read())' hooks/guard_push.py
-for s in factory-gates.sh factory-init.sh factory-selftest.sh factory-cleanup.sh; do
+for s in factory-gates.sh factory-init.sh factory-selftest.sh factory-cleanup.sh factory-cleanup-finish.sh; do
   check "$s executável e bash válido"       bash -c "test -x scripts/$s && bash -n scripts/$s"
 done
 for f in config.sh lessons.md backlog.md dashboard.html office.html factory-data.js factory-inbox.js claude-md.md; do
@@ -281,11 +281,17 @@ jobjson mr-open feat/001-a
 check "pending lista os jobs em mr-open"      bash -c "bash '$CLEAN' pending '$R' | grep -qx '001-a'"
 check "antes do merge: PENDING (exit 3)"      exit_is 3 bash "$CLEAN" job "$R" 001-a
 check "antes do merge: worktree continua"     test -d "$R-factory/001-a"
+FINISH="$ROOT/scripts/factory-cleanup-finish.sh"
+check "finish antes do merge: PENDING e status continua mr-open" bash -c "bash '$FINISH' '$R' 001-a >/dev/null; [[ \$? -eq 3 ]] && grep -q '\"mr-open\"' '$R/factory/jobs/001-a/job.json' && head -1 '$R/factory/jobs/001-a/cleanup.md' | grep -qx 'CLEANUP: PENDING'"
+check "finish recusa job-id inválido"          bash -c "bash '$FINISH' '$R' '../x' | head -1 | grep -qx 'CLEANUP: ERRO'"
 (cd "$R" && git merge -q --no-ff feat/001-a -m merge && git push -q origin main)
 echo y > "$R-factory/001-a/c.txt"
 check "worktree sujo: ERRO e não apaga nada"  bash -c "bash '$CLEAN' job '$R' 001-a | head -1 | grep -qx 'CLEANUP: ERRO' && test -d '$R-factory/001-a'"
 rm "$R-factory/001-a/c.txt"; echo log > "$R-factory/001-a/build.log"
-check "depois do merge: DONE (exit 0)"        exit_is 0 bash "$CLEAN" job "$R" 001-a
+check "finish depois do merge: DONE (exit 0)"  exit_is 0 bash "$FINISH" "$R" 001-a
+check "finish grava status merged no job.json" python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["status"]=="merged" and d["branch"]=="feat/001-a"' "$R/factory/jobs/001-a/job.json"
+check "finish registra o evento cleanup done"  bash -c "tail -1 '$R/factory/jobs/001-a/events.jsonl' | grep -q '\"phase\": *\"cleanup\"' && tail -1 '$R/factory/jobs/001-a/events.jsonl' | grep -q '\"status\": *\"done\"'"
+check "finish grava a saída em cleanup.md"     bash -c "head -1 '$R/factory/jobs/001-a/cleanup.md' | grep -qx 'CLEANUP: DONE'"
 check "remove o worktree (com ignorados)"     bash -c "! test -d '$R-factory/001-a'"
 check "remove a pasta de worktrees vazia"     bash -c "! test -d '$R-factory'"
 check "apaga a branch local do job"           bash -c "! git -C '$R' rev-parse -q --verify refs/heads/feat/001-a"
@@ -402,6 +408,11 @@ check "serve: chama claude -p \"/qubit approve <id>\"" bash -c "grep -qx -- '-p'
 check "serve: grava o log da ação no job"           bash -c "ls '$SV/factory/jobs/001-ok/actions/'*-approve.log >/dev/null"
 for _ in $(seq 50); do curl -s "$O/api/actions" | grep -q '"exit": 0' && break; python3 -c 'import time;time.sleep(.1)'; done
 check "serve: api/actions mostra a ação terminada"  bash -c "curl -s '$O/api/actions' | grep -q '\"exit\": 0'"
+echo '{"id":"002-run","status":"mr-open","branch":"feat/002-run"}' > "$SV/factory/jobs/002-run/job.json"
+check "serve: cleanup aceito em mr-open (202)"     test "$(post "$O" '{"job":"002-run","action":"cleanup"}')" = 202
+for _ in $(seq 50); do curl -s "$O/api/actions" | grep -q '"result"' && break; python3 -c 'import time;time.sleep(.1)'; done
+check "serve: cleanup roda o script e traz a 1ª linha" bash -c "curl -s '$O/api/actions' | grep -q '\"result\": \"CLEANUP: ERRO\"'"
+check "serve: cleanup recusado fora de mr-open"    test "$(post "$O" '{"job":"001-ok","action":"cleanup"}')" = 409
 kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
 rm -rf "$SV"
 

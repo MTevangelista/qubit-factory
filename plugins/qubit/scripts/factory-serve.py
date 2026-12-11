@@ -7,6 +7,7 @@ Uso (da raiz do projeto):
 Abre http://localhost:8000/office.html. O painel "Esperando por você" ganha botões:
     Aprovar  -> claude -p "/qubit approve <id>"
     Ajustar  -> claude -p "/qubit rework <id> <nota>"
+    Limpar   -> factory-cleanup-finish.sh <repo> <id>   (sem Claude; só depois do merge, e o script confere o merge)
 
 O Claude roda em segundo plano, na raiz do projeto, com a saída em factory/jobs/<id>/actions/<hora>-<ação>.log.
 Os hooks e as regras da fábrica valem como em qualquer sessão (o guard.sh continua bloqueando force push etc.).
@@ -37,7 +38,9 @@ JOB_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
 ALLOWED = {
     'approve': {'approving', 'needs-human'},
     'rework': {'approving', 'needs-human', 'mr-open'},
+    'cleanup': {'mr-open'},
 }
+CLEANUP = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'factory-cleanup-finish.sh')
 MAX_NOTE = 2000
 MAX_BODY = 16 * 1024
 DEFAULT_ARGS = '--permission-mode auto'
@@ -121,20 +124,23 @@ class Factory:
                 return 400, {'error': 'escreva o que deve ser ajustado'}
             if len(note) > MAX_NOTE:
                 return 400, {'error': f'nota com mais de {MAX_NOTE} caracteres'}
-        if not self.claude:
+        if action != 'cleanup' and not self.claude:
             return 503, {'error': 'CLI "claude" não encontrado no PATH (ou em FACTORY_CLAUDE_BIN)'}
 
         with LOCK:
             cur = self.actions().get(job_id)
             if cur and cur.get('running'):
                 return 409, {'error': f'já existe um {cur.get("action")} rodando para este job', 'action': cur}
-            prompt = f'/qubit approve {job_id}' if action == 'approve' else f'/qubit rework {job_id} {note}'
+            if action == 'cleanup':
+                cmd = ['bash', CLEANUP, self.root, job_id]
+            else:
+                prompt = f'/qubit approve {job_id}' if action == 'approve' else f'/qubit rework {job_id} {note}'
+                cmd = [self.claude, *self.args, '-p', prompt]
             adir = self.record_path(jd)
             os.makedirs(adir, exist_ok=True)
             stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
             base = f'{stamp}-{action}'
             log_path = os.path.join(adir, base + '.log')
-            cmd = [self.claude, *self.args, '-p', prompt]
             with open(log_path, 'w') as log:
                 log.write(f'# {now_iso()} pelo painel: {" ".join(shlex.quote(c) for c in cmd)}\n\n')
                 log.flush()
@@ -153,6 +159,13 @@ class Factory:
     @staticmethod
     def _wait(proc, rec, rec_path):
         rec = {**rec, 'exit': proc.wait(), 'ended': now_iso()}
+        if rec['action'] == 'cleanup':
+            # primeira linha do script (CLEANUP: DONE|PENDING|CLOSED|ERRO), depois do cabeçalho do log
+            try:
+                with open(os.path.join(os.path.dirname(rec_path), os.path.basename(rec_path)[:-5] + '.log')) as f:
+                    rec['result'] = next((l.strip() for l in f if l.startswith('CLEANUP:')), '')
+            except OSError:
+                pass
         with LOCK:
             try:
                 with open(rec_path, 'w') as f:

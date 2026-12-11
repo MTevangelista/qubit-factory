@@ -178,7 +178,7 @@ Status possíveis de um job (`job.json.status`): `spec` → `building` → `gate
 
 ### Comandos de apoio (terminal)
 
-Dashboard e escritório dos jobs, com o painel **Esperando por você** (aprovar ou pedir ajuste com um clique):
+Dashboard e escritório dos jobs, com o painel **Esperando por você** (aprovar, pedir ajuste ou limpar depois do merge com um clique). Se você usa o [painel de agentes](tools/painel/README.md), ele já serve essas páginas em `/f/<agente>/` e as ações entram na fila do agente; sem o painel:
 
 ```bash
 python3 plugins/qubit/scripts/factory-serve.py

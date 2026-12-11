@@ -75,6 +75,7 @@ dialog form{display:flex;flex-direction:column;gap:8px}dialog h2{margin:0}
 .agents{padding:8px 8px 0;display:flex;flex-direction:column;gap:2px}
 .agent-item .s{display:block}.agent-item .reason,.reason{color:var(--warn);font-size:12px;display:block}
 .agent-item:disabled{opacity:.6;cursor:default}
+.agent-links{padding:0 12px 6px;font-size:12px}.agent-links a{color:var(--accent)}
 .badge.st-running{color:var(--accent);border-color:var(--accent)}.badge.st-waiting-group,.badge.st-blocked{color:var(--warn);border-color:var(--warn)}
 .badge.st-disabled{color:var(--bad);border-color:var(--bad)}
 .board-link{padding:6px 8px;border-bottom:1px solid var(--line)}
