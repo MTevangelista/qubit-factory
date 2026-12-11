@@ -178,13 +178,13 @@ Status possíveis de um job (`job.json.status`): `spec` → `building` → `gate
 
 ### Comandos de apoio (terminal)
 
-Dashboard dos jobs:
+Dashboard e escritório dos jobs, com o painel **Esperando por você** (aprovar ou pedir ajuste com um clique):
 
 ```bash
-python3 -m http.server -d factory 8000
+python3 plugins/qubit/scripts/factory-serve.py
 ```
 
-Depois abra http://localhost:8000/dashboard.html.
+Depois abra http://localhost:8000/office.html (ou `dashboard.html`). Os botões **Aprovar** e **Ajustar** rodam `claude -p "/qubit approve <id>"` e `claude -p "/qubit rework <id> <nota>"` em segundo plano, com a saída em `factory/jobs/<id>/actions/`. Só leitura, sem botões que executam: `python3 -m http.server -d factory 8000` (aí os botões só copiam o comando).
 
 Rodar os gates manualmente:
 
@@ -302,7 +302,7 @@ factory/jobs/004-onboarding/
 
 O worktree do job fica fora do repo, em `../<repo>-factory/<job-id>`, e é removido depois que o MR é aberto (um `/qubit rework` recria o worktree a partir da branch do job). A branch local e a remota saem na limpeza, depois do merge.
 
-O **dashboard** (`factory/dashboard.html`) lê esses arquivos e mostra etapas, linha do tempo e abas por rodada. O **escritório** (`factory/office.html`) mostra os mesmos dados como uma planta, e `office.html?replay=<job-id>` reproduz um job terminado. Sirva a pasta `factory` com `python3 -m http.server -d factory 8000`.
+O **dashboard** (`factory/dashboard.html`) lê esses arquivos e mostra etapas, linha do tempo e abas por rodada. O **escritório** (`factory/office.html`) mostra os mesmos dados como uma planta, e `office.html?replay=<job-id>` reproduz um job terminado. Sirva com `python3 plugins/qubit/scripts/factory-serve.py` (ou `python3 -m http.server -d factory 8000`, só leitura).
 
 ---
 

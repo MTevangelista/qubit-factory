@@ -102,10 +102,11 @@ check "guard_push.py existe e compila"     python3 -I -c 'import ast,sys;ast.par
 for s in factory-gates.sh factory-init.sh factory-selftest.sh factory-cleanup.sh; do
   check "$s executável e bash válido"       bash -c "test -x scripts/$s && bash -n scripts/$s"
 done
-for f in config.sh lessons.md backlog.md dashboard.html office.html factory-data.js claude-md.md; do
+for f in config.sh lessons.md backlog.md dashboard.html office.html factory-data.js factory-inbox.js claude-md.md; do
   check "template $f existe" test -f "templates/$f"
 done
 check "factory-data.js é JS válido"          bash -c "command -v node >/dev/null && node --check templates/factory-data.js || true"
+check "factory-inbox.js é JS válido"         bash -c "command -v node >/dev/null && node --check templates/factory-inbox.js || true"
 check "dashboard e office usam factory-data.js" bash -c "grep -q 'src=\"factory-data.js\"' templates/dashboard.html && grep -q 'src=\"factory-data.js\"' templates/office.html"
 check "template config.sh é bash válido"   bash -n templates/config.sh
 check "template config.sh tem os marcadores" bash -c "grep -q __PROFILE__ templates/config.sh && grep -q __BASE__ templates/config.sh"
@@ -373,6 +374,36 @@ echo '{"id":"001-a","max_agent_calls":50,"events":[]}' > "$AJ"
 for i in 1 2 3 4 5 6 7 8; do bash "$CALL" "$AC" 001-a reviewer-tests 1 >/dev/null & done; wait
 check "contador: 8 chamadas paralelas, nenhuma se perde" python3 -I -c 'import json,sys; assert len(json.load(open(sys.argv[1]))["events"])==8' "$AJ"
 rm -rf "$AC"
+
+echo "== Servidor do painel (factory-serve.py)"
+SRV="$ROOT/scripts/factory-serve.py"
+check "factory-serve.py executável e compila"  bash -c "test -x '$SRV' && python3 -I -c 'import ast,sys;ast.parse(open(sys.argv[1]).read())' '$SRV'"
+check "dashboard e office têm o painel Esperando por você" bash -c "for f in dashboard office; do grep -q 'id=\"inbox\"' templates/\$f.html && grep -q 'src=\"factory-inbox.js\"' templates/\$f.html && grep -q 'FactoryInbox.mount' templates/\$f.html || exit 1; done; grep -q 'api/action' templates/factory-inbox.js"
+SV="$(mktemp -d)"
+mkdir -p "$SV/factory/jobs/001-ok" "$SV/factory/jobs/002-run" "$SV/bin"
+echo '{"id":"001-ok","status":"approving"}' > "$SV/factory/jobs/001-ok/job.json"
+echo '{"id":"002-run","status":"building"}' > "$SV/factory/jobs/002-run/job.json"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args.txt"\n' "$SV" > "$SV/bin/claude"; chmod +x "$SV/bin/claude"
+SPORT="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+FACTORY_CLAUDE_BIN="$SV/bin/claude" python3 -I "$SRV" --port "$SPORT" --dir "$SV/factory" >"$SV/srv.log" 2>&1 & SPID=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$SPORT/api/health" >/dev/null 2>&1 && break; python3 -c 'import time;time.sleep(.1)'; done
+post() { # post <origin> <json> -> código HTTP
+  curl -s -o /dev/null -w '%{http_code}' -H "Origin: $1" -H 'Content-Type: application/json' --data-raw "$2" "http://127.0.0.1:$SPORT/api/action"; }
+O="http://127.0.0.1:$SPORT"
+check "serve: health responde com o claude encontrado" bash -c "curl -s '$O/api/health' | grep -q '\"claude\": true'"
+check "serve: serve os arquivos da pasta factory"  bash -c "curl -s '$O/jobs/001-ok/job.json' | grep -q approving"
+check "serve: recusa Origin de outro site"         test "$(post http://evil.example '{"job":"001-ok","action":"approve"}')" = 403
+check "serve: recusa job-id com ../"                test "$(post "$O" '{"job":"../x","action":"approve"}')" = 404
+check "serve: recusa approve fora de approving"     test "$(post "$O" '{"job":"002-run","action":"approve"}')" = 409
+check "serve: recusa rework sem nota"               test "$(post "$O" '{"job":"001-ok","action":"rework","note":"  "}')" = 400
+check "serve: aceita approve válido (202)"          test "$(post "$O" '{"job":"001-ok","action":"approve"}')" = 202
+for _ in $(seq 50); do [[ -s "$SV/args.txt" ]] && break; python3 -c 'import time;time.sleep(.1)'; done
+check "serve: chama claude -p \"/qubit approve <id>\"" bash -c "grep -qx -- '-p' '$SV/args.txt' && grep -qx '/qubit approve 001-ok' '$SV/args.txt'"
+check "serve: grava o log da ação no job"           bash -c "ls '$SV/factory/jobs/001-ok/actions/'*-approve.log >/dev/null"
+for _ in $(seq 50); do curl -s "$O/api/actions" | grep -q '"exit": 0' && break; python3 -c 'import time;time.sleep(.1)'; done
+check "serve: api/actions mostra a ação terminada"  bash -c "curl -s '$O/api/actions' | grep -q '\"exit\": 0'"
+kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
+rm -rf "$SV"
 
 echo
 echo "Resultado: $PASS ok, $FAILS falhas"

@@ -18,8 +18,9 @@ A stack vem de um **perfil** (`FACTORY_PROFILE` em `factory/config.sh`): `ios`, 
 /qubit cleanup [job-id]              # limpa jobs com MR mergeado (worktree, branches, caches)
 ```
 
-Dashboard: `python3 -m http.server -d factory 8000` e abra http://localhost:8000/dashboard.html.
-Escritório (planta isométrica, uma sala por fase): http://localhost:8000/office.html. Para demo sem rodar job, toque um job terminado: `office.html?replay=<job-id>&speed=20` (esperas longas são encurtadas; `speed` padrão 20). Os dois leem os mesmos dados via `factory-data.js` (cópia do template, como o `dashboard.html`).
+Dashboard: `python3 plugins/qubit/scripts/factory-serve.py` e abra http://localhost:8000/dashboard.html. Sem ações, só leitura: `python3 -m http.server -d factory 8000`.
+Esperando por você: no dashboard (no topo) e no escritório (na lateral), o painel lista os jobs em `approving`, `needs-human` e `failed` (e os MRs abertos), com o motivo do `decision.md`. **Aprovar** roda `claude -p "/qubit approve <id>"` (pede confirmação, porque abre o MR) e **Ajustar** abre uma caixa para a nota e roda `claude -p "/qubit rework <id> <nota>"`. O Claude roda em segundo plano na raiz do projeto, com `--permission-mode auto` (troque com `FACTORY_SERVE_CLAUDE_ARGS`; o binário com `FACTORY_CLAUDE_BIN`), e a saída fica em `factory/jobs/<id>/actions/<hora>-<ação>.log`. O servidor só escuta em 127.0.0.1, aceita uma ação por job de cada vez e confere o status no `job.json` antes de rodar. Com o `http.server` puro, os botões copiam o comando para você colar no Claude.
+Escritório (planta isométrica, uma sala por fase): http://localhost:8000/office.html. Para demo sem rodar job, toque um job terminado: `office.html?replay=<job-id>&speed=20` (esperas longas são encurtadas; `speed` padrão 20). Os dois leem os mesmos dados via `factory-data.js` e mostram o mesmo painel via `factory-inbox.js` (cópias do template, como o `dashboard.html`).
 
 ## O loop
 

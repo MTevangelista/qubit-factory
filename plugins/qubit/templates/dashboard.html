@@ -131,17 +131,20 @@
   .phases .tag { margin-left:0; }
   .src { color:var(--mut); font-size:11px; margin:8px 0 0; }
   @media (max-width:420px) { body { padding:12px; } }
+  #inbox { margin:0 0 14px; }   /* "Esperando por você" (factory-inbox.js) */
 </style>
 </head>
 <body>
 <h1>Software Factory</h1>
 <nav aria-label="Páginas da fábrica" style="margin:0 0 6px"><a href="office.html" style="color:var(--run)">Escritório (visão em planta) →</a></nav>
-<div class="sub" id="meta">Servir com: <code>python3 -m http.server -d factory 8000</code></div>
+<div class="sub" id="meta">Servir com: <code>python3 plugins/qubit/scripts/factory-serve.py</code></div>
+<section id="inbox"></section>
 <div id="summary" role="group" aria-label="Filtrar jobs por situação"></div>
 <section id="now" aria-labelledby="now-h" hidden><h2 id="now-h">Agora</h2><div id="lanes"></div></section>
 <div id="board"></div>
 <div id="live" class="sr" role="status" aria-live="polite" aria-atomic="true"></div>
 <script src="factory-data.js"></script>
+<script src="factory-inbox.js"></script>
 <script>
 const $ = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 const { get, text, verdict, listDir, DONE, ATTN, groupOf, ms, fmtDur, sortedEvents, lastEventAt, stageFromAgent, fmtTime, PHASE_NAME, PHASE_DESC, PHASE_AGENT, STATUS_PHASE, AGENT_PHASE, loadPhaseEvents, legacyPhaseEvents, segmentsOf, pendingReviewers, segState, analyse, nowInfo } = FactoryData;
@@ -294,8 +297,8 @@ function idleLine(id, job, group, last) {
   if (group === 'attn') {
     const e = $('div', 'idle ' + (job.status === 'approving' ? 'wait' : 'attn'));
     e.append(live('Aguardando você há ', last), ' · ');
-    if (job.status === 'approving') e.append('rode ', $('code', null, '/qubit approve ' + id));
-    else e.append('veja o motivo em ', $('code', null, 'decision.md'));
+    e.append(job.status === 'approving' ? 'aprove em “Esperando por você” (ou rode ' : 'veja o motivo em “Esperando por você” (ou em ',
+      $('code', null, job.status === 'approving' ? '/qubit approve ' + id : 'decision.md'), ')');
     return e;
   }
   const stale = Date.now() - last > STALE_MIN * 60000;
@@ -516,6 +519,7 @@ function announce(infos) {
   if (msgs.length) document.getElementById('live').textContent = msgs.join('. ');
 }
 
+const inbox = FactoryInbox.mount(document.getElementById('inbox'));
 let busy = false;
 async function refresh() {
   if (busy) return; busy = true;
@@ -533,6 +537,7 @@ async function refresh() {
     if (!ids.length) board.append($('div', 'sub', 'Nenhum job ainda. Rode /qubit <descrição>.'));
     const infos = cards.map(c => c._info).filter(Boolean);
     nowPanel(infos); announce(infos);
+    await inbox.render(infos.map(i => ({ id:i.id, job:i.job, key:i.since })));
     document.getElementById('meta').textContent = 'Atualizado às ' + new Date().toLocaleTimeString('pt-BR') + ' · a cada 2 s';
   } catch (e) { document.getElementById('meta').textContent = 'Erro: ' + e.message + ' (sirva a pasta factory/ com http.server)'; }
   finally { busy = false; }
