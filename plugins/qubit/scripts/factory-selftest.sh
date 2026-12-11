@@ -102,10 +102,11 @@ check "guard_push.py existe e compila"     python3 -I -c 'import ast,sys;ast.par
 for s in factory-gates.sh factory-init.sh factory-selftest.sh factory-cleanup.sh; do
   check "$s executável e bash válido"       bash -c "test -x scripts/$s && bash -n scripts/$s"
 done
-for f in config.sh lessons.md backlog.md dashboard.html office.html factory-data.js claude-md.md; do
+for f in config.sh lessons.md backlog.md dashboard.html office.html factory-data.js factory-inbox.js claude-md.md; do
   check "template $f existe" test -f "templates/$f"
 done
 check "factory-data.js é JS válido"          bash -c "command -v node >/dev/null && node --check templates/factory-data.js || true"
+check "factory-inbox.js é JS válido"         bash -c "command -v node >/dev/null && node --check templates/factory-inbox.js || true"
 check "dashboard e office usam factory-data.js" bash -c "grep -q 'src=\"factory-data.js\"' templates/dashboard.html && grep -q 'src=\"factory-data.js\"' templates/office.html"
 check "template config.sh é bash válido"   bash -n templates/config.sh
 check "template config.sh tem os marcadores" bash -c "grep -q __PROFILE__ templates/config.sh && grep -q __BASE__ templates/config.sh"
@@ -377,7 +378,7 @@ rm -rf "$AC"
 echo "== Servidor do painel (factory-serve.py)"
 SRV="$ROOT/scripts/factory-serve.py"
 check "factory-serve.py executável e compila"  bash -c "test -x '$SRV' && python3 -I -c 'import ast,sys;ast.parse(open(sys.argv[1]).read())' '$SRV'"
-check "office.html tem o painel Esperando por você" bash -c "grep -q 'id=\"inbox\"' templates/office.html && grep -q 'api/action' templates/office.html"
+check "dashboard e office têm o painel Esperando por você" bash -c "for f in dashboard office; do grep -q 'id=\"inbox\"' templates/\$f.html && grep -q 'src=\"factory-inbox.js\"' templates/\$f.html && grep -q 'FactoryInbox.mount' templates/\$f.html || exit 1; done; grep -q 'api/action' templates/factory-inbox.js"
 SV="$(mktemp -d)"
 mkdir -p "$SV/factory/jobs/001-ok" "$SV/factory/jobs/002-run" "$SV/bin"
 echo '{"id":"001-ok","status":"approving"}' > "$SV/factory/jobs/001-ok/job.json"

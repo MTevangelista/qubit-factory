@@ -54,7 +54,7 @@ else
   sed -e "s|__PROFILE__|$PROFILE|" -e "s|__BASE__|$BASE|" "$T/config.sh" > factory/config.sh
   created "factory/config.sh (perfil $PROFILE$DETECTED; base $BASE)"
 fi
-for f in lessons.md backlog.md dashboard.html office.html factory-data.js; do
+for f in lessons.md backlog.md dashboard.html office.html factory-data.js factory-inbox.js; do
   if [[ -f "factory/$f" ]]; then kept "factory/$f"; else cp "$T/$f" "factory/$f"; created "factory/$f"; fi
 done
 [[ -f factory/jobs/.gitkeep ]] || { : > factory/jobs/.gitkeep; created "factory/jobs/.gitkeep"; }
