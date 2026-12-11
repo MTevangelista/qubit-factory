@@ -304,6 +304,15 @@ function renderAgents(s) {
     if (a.reason) { b.append(el('span', 's reason', a.reason)); b.title = a.reason; }
     if (a.status === 'disabled') b.disabled = true; else b.addEventListener('click', () => { pick({ agent: a.id }); refresh(); });
     nav.append(b);
+    if (a.status !== 'disabled') {
+      // dashboard e escritório do repositório do agente, servidos pelo próprio painel (as ações entram nesta fila)
+      const links = el('div', 'agent-links');
+      const id = encodeURIComponent(a.id);
+      const d = el('a', null, 'Dashboard'); d.href = `/f/${id}/dashboard.html`; d.setAttribute('aria-label', `Dashboard de ${a.name}`);
+      const o = el('a', null, 'Escritório'); o.href = `/f/${id}/office.html`; o.setAttribute('aria-label', `Escritório de ${a.name}`);
+      links.append(d, document.createTextNode(' · '), o);
+      nav.append(links);
+    }
   }
   $('desc-label').textContent = `Nova tarefa para ${s.agent.name}`;
   $('send-btn').textContent = `Enviar a ${s.agent.name}`;
@@ -465,6 +474,11 @@ $('new-mission').addEventListener('submit', async (ev) => {
   } catch (e) { err.textContent = e.message; err.hidden = false; }
 });
 
+// Link vindo do dashboard/escritório ("ver no painel"): /?agent=<id>&task=<id> abre a conversa da tarefa.
+{
+  const q = new URLSearchParams(location.search), t = q.get('task'), a = q.get('agent');
+  if (t || a) { pick({ ...(t ? { task: t } : {}), ...(a ? { agent: a } : {}) }); history.replaceState(null, '', '/'); }
+}
 const es = new EventSource('/api/stream');
 es.onmessage = () => refresh();
 refresh();

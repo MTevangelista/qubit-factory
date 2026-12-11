@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { ROOT } from "./config.js";
 import { eventLogSize, hasEventLog, readNewEvents, type FactoryEvent } from "../../factory-core/src/events.js";
 import { listJobIds, readJob, statusLabel, type JobState } from "../../factory-core/src/jobs.js";
 import {
@@ -83,6 +85,26 @@ export interface TaskDetail {
   actions: Actions;
 }
 
+/** Última ação da pessoa sobre um job, no formato que o painel "Esperando por você" (factory-inbox.js) lê. */
+export interface JobAction {
+  action: "approve" | "rework" | "cleanup";
+  /** Na fila ou rodando. */
+  running: boolean;
+  queued?: boolean;
+  /** 0 = deu certo; outro número = falhou; null = ainda não terminou. */
+  exit: number | null;
+  started?: string;
+  /** Limpeza: primeira linha do script (CLEANUP: DONE|PENDING|CLOSED|ERRO). */
+  result?: string;
+  /** Onde ver o detalhe: a conversa no painel (approve/rework) ou o cleanup.md do job. */
+  log: string;
+  taskId?: string;
+}
+
+/** Ações que as páginas da fábrica (dashboard e escritório) pedem ao painel, e em quais status do job. */
+export const PAGE_ACTIONS = { approve: ["approving", "needs-human"], rework: ["approving", "needs-human"], cleanup: ["mr-open"] } as const;
+export type PageAction = keyof typeof PAGE_ACTIONS;
+
 export interface PainelOptions {
   repo: string;
   model: string;
@@ -105,7 +127,11 @@ export interface PainelOptions {
   initialTasks?: Task[];
   /** Avisa que algo mudou e vale salvar (o time salva o estado de todos os agentes num arquivo só). */
   onPersist?: () => void;
+  /** Pasta do plugin da fábrica (scripts de limpeza). Padrão: plugins/qubit deste repositório. */
+  factoryHome?: string;
 }
+
+const CLEANUP_TIMEOUT_MS = 5 * 60_000;
 
 const nowIso = () => new Date().toISOString();
 
@@ -120,6 +146,7 @@ export class Painel {
   private saveTimer: NodeJS.Timeout | null = null;
   private mergeTimer: NodeJS.Timeout | null = null;
   private readonly pollMs: number;
+  private readonly cleanups = new Map<string, JobAction>(); // job-id -> limpeza pedida pelas páginas
 
   constructor(private readonly o: PainelOptions) {
     this.pollMs = o.pollMs ?? 1500;
@@ -301,6 +328,85 @@ export class Painel {
     if (!note.ok) throw new UserError(note.reason);
     this.say(task, "pessoa", "text", `Pedir ajuste: ${note.note}`);
     this.enqueueRun(task, "rework", buildReworkPrompt(jobId, note.note));
+  }
+
+  // ---------- ações pedidas pelas páginas da fábrica (dashboard e escritório) ----------
+
+  /** Tarefa mais recente ligada ao job. */
+  private taskOfJob(jobId: string): Task | undefined {
+    return [...this.tasks.values()].filter((t) => t.jobId === jobId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  }
+
+  /**
+   * Aprovar, Ajustar ou Limpar um job pelo id (as páginas só conhecem o job). Aprovar e Ajustar entram na fila do
+   * agente como qualquer execução; um job que começou fora do painel (no terminal) ganha uma tarefa para isso.
+   * Limpar roda o script de limpeza (sem LLM), fora da fila.
+   */
+  actOnJob(jobId: string, action: string, note = ""): { taskId?: string } {
+    if (!isValidJobId(jobId)) throw new UserError("job-id inválido.");
+    if (!(action in PAGE_ACTIONS)) throw new UserError("Ação inválida.");
+    const job = readJob(this.o.repo, jobId);
+    if (!job) throw new UserError(`Job ${jobId} não encontrado no repositório do agente.`);
+    const allowed: readonly string[] = PAGE_ACTIONS[action as PageAction];
+    if (!allowed.includes(job.status)) throw new UserError(`O job está em "${job.status}"; essa ação só vale para ${allowed.join(", ")}.`);
+    if (action === "cleanup") { this.cleanup(jobId); return {}; }
+    if (action === "rework" && !parseNote(note).ok) throw new UserError((parseNote(note) as { reason: string }).reason);
+    const existing = this.taskOfJob(jobId);
+    if (existing && this.activityOf(existing) !== "idle") throw new UserError("Esse job já tem uma execução na fila ou rodando.");
+    const task = existing ?? this.adopt(jobId, job.title);
+    if (action === "approve") this.approve(task.id); else this.rework(task.id, note);
+    return { taskId: task.id };
+  }
+
+  /** Job iniciado fora do painel: vira uma tarefa (com a linha do tempo que já existe) para receber as ações. */
+  private adopt(jobId: string, title: string): Task {
+    const events = hasEventLog(this.o.repo, jobId) ? readNewEvents(this.o.repo, jobId, 0).events.slice(-MAX_EVENTS) : [];
+    const task: Task = { id: randomUUID(), title: title || jobId, createdAt: nowIso(), jobId, runs: [], messages: [], events };
+    this.tasks.set(task.id, task);
+    this.say(task, "agente", "status", `Job ${jobId} começou fora do painel; as ações dele (dashboard e escritório) ficam nesta conversa.`);
+    return task;
+  }
+
+  /** Limpeza depois do merge: factory-cleanup-finish.sh confere o merge e só então apaga worktree e branches. */
+  private cleanup(jobId: string): void {
+    if (this.cleanups.get(jobId)?.running) throw new UserError("A limpeza desse job já está rodando.");
+    const rec: JobAction = { action: "cleanup", running: true, exit: null, started: nowIso(), log: `jobs/${jobId}/cleanup.md` };
+    this.cleanups.set(jobId, rec);
+    const task = this.taskOfJob(jobId);
+    if (task) this.say(task, "pessoa", "text", "Limpar (depois do merge)");
+    this.emit(task?.id ?? null);
+    const script = join(this.o.factoryHome ?? resolve(ROOT, "..", "..", "plugins", "qubit"), "scripts", "factory-cleanup-finish.sh");
+    execFile("bash", [script, this.o.repo, jobId], { timeout: CLEANUP_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+      const first = String(stdout).split("\n", 1)[0]?.trim() || (err ? `CLEANUP: ERRO (${err.message.split("\n", 1)[0]})` : "");
+      Object.assign(rec, { running: false, exit: code, result: first });
+      if (task) this.say(task, "agente", code === 0 ? "result" : "status", `Limpeza: ${first}`);
+      this.emit(task?.id ?? null);
+    });
+  }
+
+  /** Última ação de cada job deste agente, para as páginas (approve/rework da fila e limpezas). */
+  jobActions(): Record<string, JobAction> {
+    const out: Record<string, JobAction> = {};
+    for (const t of this.tasks.values()) {
+      if (!t.jobId) continue;
+      const r = [...t.runs].reverse().find((x) => x.kind === "approve" || x.kind === "rework");
+      if (!r) continue;
+      const started = r.startedAt ?? r.queuedAt;
+      const prev = out[t.jobId];
+      if (prev && (prev.started ?? "") > started) continue;
+      const live = r.status === "running" || r.status === "queued";
+      out[t.jobId] = {
+        action: r.kind as "approve" | "rework", running: live, ...(r.status === "queued" ? { queued: true } : {}),
+        exit: live ? null : r.status === "done" ? 0 : 1, started,
+        log: `/?agent=${encodeURIComponent(this.agentId)}&task=${t.id}`, taskId: t.id,
+      };
+    }
+    for (const [id, c] of this.cleanups) {
+      const prev = out[id];
+      if (!prev || (c.started ?? "") >= (prev.started ?? "")) out[id] = { ...c };
+    }
+    return out;
   }
 
   /** Para a execução em andamento ou tira da fila a que ainda espera. */

@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { join } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { ROOT } from "./config.js";
-import { Painel, UserError } from "./service.js";
+import { PAGE_ACTIONS, Painel, UserError } from "./service.js";
 import { Team } from "./team.js";
 
 const PUBLIC = join(ROOT, "public");
@@ -12,6 +12,21 @@ const STATIC: Record<string, [file: string, type: string]> = {
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 const TASK_ID = /^[0-9a-f-]{36}$/;
+
+// Páginas da fábrica (dashboard e escritório) de cada agente, em /f/<agente>/: o HTML/JS vem dos templates do plugin
+// (sempre a versão atual) e os dados vêm de <repo do agente>/factory/jobs/. Os caminhos relativos das páginas
+// (jobs/..., api/...) caem nessas rotas sem mudar nada nelas.
+const TEMPLATES = resolve(ROOT, "..", "..", "plugins", "qubit", "templates");
+const PAGES: Record<string, string> = {
+  "dashboard.html": "text/html; charset=utf-8", "office.html": "text/html; charset=utf-8",
+  "factory-data.js": "text/javascript; charset=utf-8", "factory-inbox.js": "text/javascript; charset=utf-8",
+};
+const DATA_TYPES: Record<string, string> = { ".json": "application/json; charset=utf-8", ".jsonl": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8" };
+const AGENT_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+// As páginas da fábrica têm script e estilo inline (são arquivos únicos); fora isso, só falam com o próprio painel.
+const PAGE_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 const MAX_BODY = 128 * 1024; // uma proposta editada pode ter ~12 Sub-Tasks de 4000 caracteres
 const PROPOSAL_ID = /^[0-9a-f]{8}$/;
 
@@ -69,6 +84,9 @@ export function createPainelServer(target: Painel | Team, opts: ServerOptions): 
     if (!hostOk(req.headers.host)) { send(res, 403, { error: "Host não permitido." }); return; }
     const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
     const path = url.pathname;
+
+    const f = /^\/f\/([^/]+)(\/.*)?$/.exec(path);
+    if (f) { await factoryPage(req, res, f[1]!, f[2] ?? ""); return; }
 
     if (req.method === "GET") {
       const st = STATIC[path];
@@ -188,6 +206,68 @@ export function createPainelServer(target: Painel | Team, opts: ServerOptions): 
       }
     }
     send(res, 404, { error: "Não encontrado." });
+  }
+
+  /** /f/<agente>/...: dashboard e escritório do repositório do agente, com a API de ações deles. */
+  async function factoryPage(req: IncomingMessage, res: ServerResponse, agentId: string, rest: string): Promise<void> {
+    const agent = AGENT_ID.test(agentId) ? team.agents().find((a) => a.id === agentId) : undefined;
+    if (!agent) { send(res, 404, { error: "Agente desconhecido." }); return; }
+    if (req.method === "POST") {
+      if (rest !== "/api/action") { send(res, 404, { error: "Não encontrado." }); return; }
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${req.headers.host}`) { send(res, 403, { error: "Origin não permitido." }); return; }
+      if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) { send(res, 415, { error: "Use application/json." }); return; }
+      const body = await readJson(req);
+      const panel = team.panelFor(agent.id);
+      const r = panel.actOnJob(typeof body.job === "string" ? body.job : "", typeof body.action === "string" ? body.action : "", typeof body.note === "string" ? body.note : "");
+      const job = typeof body.job === "string" ? body.job : "";
+      send(res, 202, { ...(panel.jobActions()[job] ?? {}), ...r });
+      return;
+    }
+    if (req.method !== "GET") { send(res, 405, { error: "Método não permitido." }); return; }
+    if (rest === "" || rest === "/") { res.writeHead(302, { location: `/f/${agent.id}/dashboard.html` }); res.end(); return; }
+    if (rest === "/api/health") {
+      send(res, 200, { ok: true, claude: agent.status !== "disabled", painel: true, agent: { id: agent.id, name: agent.name, status: agent.status }, allowed: PAGE_ACTIONS });
+      return;
+    }
+    if (rest === "/api/actions") { send(res, 200, { actions: agent.status === "disabled" ? {} : team.panelFor(agent.id).jobActions() }); return; }
+    const page = rest.slice(1);
+    if (PAGES[page]) {
+      res.writeHead(200, { "content-type": PAGES[page]!, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": PAGE_CSP });
+      res.end(readFileSync(join(TEMPLATES, page)));
+      return;
+    }
+    if (rest === "/jobs" || rest.startsWith("/jobs/")) { serveJobs(res, agent.repo, rest); return; }
+    send(res, 404, { error: "Não encontrado." });
+  }
+
+  /** Arquivos de <repo>/factory/jobs (só leitura), com listagem de pasta no formato que factory-data.js entende. */
+  function serveJobs(res: ServerResponse, repo: string, rest: string): void {
+    const notFound = () => send(res, 404, { error: "Não encontrado." });
+    let segs: string[];
+    try { segs = rest.split("/").slice(2).map(decodeURIComponent); } catch { notFound(); return; }
+    const dirWanted = rest.endsWith("/") || segs.length === 0;
+    segs = segs.filter((x) => x !== "");
+    if (!segs.every((x) => SEGMENT.test(x))) { notFound(); return; }
+    let root: string, target: string;
+    try {
+      root = realpathSync(join(repo, "factory", "jobs"));
+      target = realpathSync(join(root, ...segs));
+    } catch { notFound(); return; }
+    if (target !== root && !target.startsWith(root + sep)) { notFound(); return; }
+    const st = statSync(target);
+    if (st.isDirectory()) {
+      if (!dirWanted) { res.writeHead(301, { location: rest + "/" }); res.end(); return; }
+      const items = readdirSync(target, { withFileTypes: true }).filter((d) => SEGMENT.test(d.name)).sort((a, b) => a.name.localeCompare(b.name));
+      const html = `<!doctype html><meta charset="utf-8"><ul>${items.map((d) => { const n = esc(encodeURIComponent(d.name)) + (d.isDirectory() ? "/" : ""); return `<li><a href="${n}">${n}</a></li>`; }).join("")}</ul>`;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'" });
+      res.end(html);
+      return;
+    }
+    const type = DATA_TYPES[extname(target).toLowerCase()];
+    if (!type || !st.isFile() || dirWanted) { notFound(); return; }
+    res.writeHead(200, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'" });
+    res.end(readFileSync(target));
   }
 
   /** SSE: avisa "mudou a tarefa X"; a interface busca o estado novo. Agrupa avisos em rajadas de 150 ms. */

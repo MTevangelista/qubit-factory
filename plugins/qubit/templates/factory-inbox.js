@@ -1,6 +1,8 @@
 // Painel "Esperando por você", compartilhado por dashboard.html e office.html (carregue depois de factory-data.js).
 // Lista os jobs que esperam pela pessoa e oferece Aprovar (/qubit approve) e Ajustar (/qubit rework <nota>).
-// Com factory-serve.py os botões chamam o Claude em segundo plano; com o http.server puro (sem /api) copiam o comando.
+// Servida pelo painel de agentes (/f/<agente>/), Aprovar e Ajustar entram na fila do agente; com factory-serve.py chamam
+// o Claude em segundo plano; com o http.server puro (sem /api) copiam o comando.
+// Limpar (job em mr-open, depois do merge) roda factory-cleanup-finish.sh, sem Claude: confere o merge e só então apaga.
 // Uso: const inbox = FactoryInbox.mount(document.getElementById('inbox'));
 //      inbox.render([{ id, job, key, idx }])   // key muda quando o job muda (relê o decision.md); idx = cor do job (opcional)
 const FactoryInbox = (() => {
@@ -46,9 +48,12 @@ const CSS = `
 
 // estado compartilhado: servidor, ações em andamento, decision.md lidos
 let api = null, actions = {};
-let allowed = { approve:['approving', 'needs-human'], rework:['approving', 'mr-open', 'needs-human'] };
+let allowed = { approve:['approving', 'needs-human'], rework:['approving', 'mr-open', 'needs-human'], cleanup:[] };
 const decisions = new Map();
 const live = () => !!(api && api.claude);
+const canRun = (action) => action === 'cleanup' ? !!(api && (allowed.cleanup || []).length) : live();
+const CMD = { approve:'/qubit approve', rework:'/qubit rework', cleanup:'/qubit cleanup' };
+const CLEANUP_TXT = { 'CLEANUP: DONE':'✓ Limpo: worktree e branches removidos.', 'CLEANUP: PENDING':'⏸ Merge ainda não confirmado: nada foi apagado. Faça o merge (ou, com squash merge sem CLI do host, rode /qubit cleanup no Claude).', 'CLEANUP: CLOSED':'✕ MR fechado sem merge: nada foi apagado.' };
 
 async function checkApi() {
   try { const r = await fetch('api/health', { cache:'no-store' }); if (!r.ok) throw 0; api = await r.json(); if (api.allowed) allowed = api.allowed; }
@@ -78,8 +83,8 @@ async function copy(txt, out) {
   catch { out.textContent = 'Copie e cole no Claude: ' + txt; }
 }
 async function send(id, action, note, c) {
-  const cmd = action === 'approve' ? `/qubit approve ${id}` : `/qubit rework ${id} ${note}`;
-  if (!live()) { copy(cmd, c.res); c.closePanels(); return; }
+  const cmd = action === 'rework' ? `/qubit rework ${id} ${note}` : `${CMD[action]} ${id}`;
+  if (!canRun(action)) { copy(cmd, c.res); c.closePanels(); return; }
   c.busy(true); c.res.textContent = 'Enviando…';
   try {
     const r = await fetch('api/action', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ job:id, action, note }) });
@@ -93,7 +98,7 @@ async function send(id, action, note, c) {
 function makeCard(id) {
   const el = $('article', 'ib'), h = $('h3'), ttl = $('div', 'ttl'), why = $('p', 'why'), quote = $('blockquote'), links = $('div', 'links');
   const acts = $('div', 'acts'), res = $('p', 'res'); res.setAttribute('role', 'status');
-  const bA = $('button', 'primary', 'Aprovar'), bR = $('button', null, 'Ajustar'); bA.type = bR.type = 'button';
+  const bA = $('button', 'primary', 'Aprovar'), bR = $('button', null, 'Ajustar'), bC = $('button', 'primary', 'Já mergeei: limpar'); bA.type = bR.type = bC.type = 'button';
   // aprovar: confirmação, porque abre o MR (sai daqui para o remoto)
   const pA = $('div', 'panel'); pA.hidden = true;
   const pAt = $('p'), bAok = $('button', 'primary', 'Abrir o MR'), bAno = $('button', null, 'Cancelar'); bAok.type = bAno.type = 'button';
@@ -105,12 +110,19 @@ function makeCard(id) {
   const hint = $('p', 'hint'); hint.id = tid + '-h'; ta.setAttribute('aria-describedby', hint.id);
   const bRok = $('button', 'primary', 'Enviar ajuste'), bRno = $('button', null, 'Cancelar'); bRok.type = bRno.type = 'button';
   const pRa = $('div', 'acts'); pRa.append(bRok, bRno); pR.append(lab, ta, hint, pRa);
-  acts.append(bA, bR); el.append(h, ttl, why, quote, links, acts, pA, pR, res);
+  // limpar: depois do merge no remoto; o script confere o merge antes de apagar qualquer coisa
+  const pC = $('div', 'panel'); pC.hidden = true;
+  const pCt = $('p'), bCok = $('button', 'primary', 'Limpar'), bCno = $('button', null, 'Cancelar'); bCok.type = bCno.type = 'button';
+  const pCa = $('div', 'acts'); pCa.append(bCok, bCno); pC.append(pCt, pCa);
+  acts.append(bA, bR, bC); el.append(h, ttl, why, quote, links, acts, pA, pR, pC, res);
   const c = { el, ta, res, s:null, running:false };
   const setHint = () => { hint.textContent = `${ta.value.trim().length}/${MAX_NOTE} · vai como nota para o builder (/qubit rework).`; bRok.disabled = !ta.value.trim() || c.running; };
   ta.addEventListener('input', setHint);
-  c.closePanels = () => { pA.hidden = pR.hidden = true; bA.setAttribute('aria-expanded', 'false'); bR.setAttribute('aria-expanded', 'false'); };
-  c.busy = (on) => { [bA, bR, bAok, bRok].forEach(b => { b.disabled = on; }); if (!on) setHint(); };
+  c.closePanels = () => { pA.hidden = pR.hidden = pC.hidden = true; [bA, bR, bC].forEach(b => b.setAttribute('aria-expanded', 'false')); };
+  c.busy = (on) => { [bA, bR, bC, bAok, bRok, bCok].forEach(b => { b.disabled = on; }); if (!on) setHint(); };
+  bC.addEventListener('click', () => { const o = pC.hidden; c.closePanels(); pC.hidden = !o; bC.setAttribute('aria-expanded', String(o)); if (o) bCok.focus(); });
+  bCno.addEventListener('click', () => { c.closePanels(); bC.focus(); });
+  bCok.addEventListener('click', () => send(id, 'cleanup', '', c));
   bA.addEventListener('click', () => { const o = pA.hidden; c.closePanels(); pA.hidden = !o; bA.setAttribute('aria-expanded', String(o)); if (o) bAok.focus(); });
   bR.addEventListener('click', () => { const o = pR.hidden; c.closePanels(); pR.hidden = !o; bR.setAttribute('aria-expanded', String(o)); if (o) ta.focus(); });
   bAno.addEventListener('click', () => { c.closePanels(); bA.focus(); });
@@ -128,15 +140,19 @@ function makeCard(id) {
     const [w, wc] = st === 'approving' ? [`✓ O approver aprovou${d && d.acs ? ' (' + d.acs + ')' : ''}. Falta você liberar o MR.`, 'i-wait']
       : st === 'needs-human' ? [escalated ? '◆ ESCALATE: o approver pede uma decisão sua.' : '✕ Job parado: precisa de decisão humana.', 'i-bad']
       : st === 'failed' ? ['✕ O job falhou. Veja o log e rode de novo pelo Claude.', 'i-bad']
-      : ['MR aberto: revise e faça o merge no remoto. Se o review pedir mudança, use Ajustar.', ''];
+      : ['MR aberto: revise e faça o merge no remoto. Depois do merge, use Limpar para apagar worktree e branches.', ''];
     why.textContent = w; why.className = 'why ' + wc;
     quote.textContent = d && d.motivo ? d.motivo : ''; quote.hidden = !(d && d.motivo);
     const enc = encodeURIComponent(s.id), ls = [`<a href="jobs/${enc}/spec.md" target="_blank" rel="noopener">spec.md</a>`];
     if (d) ls.push(`<a href="jobs/${enc}/decision.md" target="_blank" rel="noopener">decision.md</a>`);
     if (j.mr && /^https?:\/\//.test(j.mr)) ls.push(`<a href="${esc(j.mr)}" target="_blank" rel="noopener">abrir o MR</a>`);
     setHTML(links, ls.join(' · '));
-    const canA = (allowed.approve || []).includes(st), canR = (allowed.rework || []).includes(st);
-    bA.hidden = !canA; bR.hidden = !canR; acts.hidden = !canA && !canR;
+    const canA = (allowed.approve || []).includes(st), canR = (allowed.rework || []).includes(st), canC = (allowed.cleanup || []).includes(st) || (!api && st === 'mr-open');
+    bA.hidden = !canA; bR.hidden = !canR; bC.hidden = !canC; acts.hidden = !canA && !canR && !canC;
+    bC.textContent = 'Já mergeei: limpar' + (canRun('cleanup') ? '' : ' (copiar comando)');
+    bCok.textContent = canRun('cleanup') ? 'Limpar' : 'Copiar /qubit cleanup';
+    pCt.textContent = `Confere se o MR de ${j.branch || s.id} foi mergeado e só então apaga o worktree, a branch local e a remota. Se não estiver mergeado, nada é apagado. A pasta do job fica como histórico.`;
+    if (!canC) pC.hidden = true;
     // ESCALATE: o caminho esperado é ajustar; aprovar continua possível, mas sem destaque
     bA.className = escalated ? '' : 'primary'; bR.className = escalated ? 'primary' : '';
     if (escalated) acts.insertBefore(bR, bA); else acts.insertBefore(bA, bR);
@@ -148,10 +164,17 @@ function makeCard(id) {
     const a = actions[s.id];
     c.running = !!(a && a.running);
     if (a) {
-      const what = a.action === 'approve' ? '/qubit approve' : '/qubit rework';
-      const log = `<a href="${esc(a.log)}" target="_blank" rel="noopener">ver log</a>`;
-      setHTML(res, a.running ? `<span class="i-run">● Claude rodando ${what}</span> · <span data-ib-since="${ms(a.started)}"></span> · ${log}`
-        : a.exit === 0 ? `<span class="i-ok">✓ ${what} terminou</span> · ${log}` : `<span class="i-bad">✕ ${what} terminou com erro (código ${esc(a.exit)})</span> · ${log}`);
+      const what = CMD[a.action] || a.action, inPainel = /^\//.test(a.log || '');
+      const log = a.log ? ` · <a href="${esc(a.log)}"${inPainel ? '' : ' target="_blank" rel="noopener"'}>${inPainel ? 'ver no painel' : 'ver log'}</a>` : '';
+      const who = api && api.painel ? `${esc(api.agent.name)} rodando` : 'Claude rodando';
+      let html;
+      if (a.action === 'cleanup') html = a.running ? `<span class="i-run">● Limpando (conferindo o merge)…</span>`
+        : a.exit === 0 ? `<span class="i-ok">${esc(CLEANUP_TXT[a.result] || a.result || '✓ Limpo')}</span>`
+        : `<span class="${a.result === 'CLEANUP: PENDING' ? 'i-wait' : 'i-bad'}">${esc(CLEANUP_TXT[a.result] || ('✕ Limpeza falhou: ' + (a.result || 'código ' + a.exit)))}</span>`;
+      else html = a.queued ? `<span class="i-wait">⏸ ${what} na fila do agente</span>`
+        : a.running ? `<span class="i-run">● ${who} ${what}</span> · <span data-ib-since="${ms(a.started)}"></span>`
+        : a.exit === 0 ? `<span class="i-ok">✓ ${what} terminou</span>` : `<span class="i-bad">✕ ${what} terminou com erro${a.exit > 1 ? ' (código ' + esc(a.exit) + ')' : ''}</span>`;
+      setHTML(res, html + log);
     } else if (res._h) setHTML(res, '');
     c.busy(c.running);
   };
@@ -176,7 +199,9 @@ function mount(box) {
   setInterval(() => tick(box), 1000);
   const showMode = () => {
     mode.replaceChildren();
-    if (live()) mode.append('Os botões chamam o Claude em segundo plano; o job volta a andar sozinho aqui.');
+    const back = document.getElementById('to-painel'); if (back) back.hidden = !(api && api.painel);
+    if (api && api.painel) mode.append(`Painel de agentes · ${api.agent.name}: Aprovar e Ajustar entram na fila do agente (um job por vez); Limpar roda na hora.`);
+    else if (live()) mode.append('Os botões chamam o Claude em segundo plano; o job volta a andar sozinho aqui.');
     else if (api) mode.append('Servidor sem o CLI ', $('code', null, 'claude'), ' no PATH: os botões só copiam o comando.');
     else mode.append('Modo só leitura: os botões copiam o comando. Para eles rodarem o Claude, sirva com ', $('code', null, 'python3 plugins/qubit/scripts/factory-serve.py'), '.');
   };
@@ -196,7 +221,7 @@ function mount(box) {
     cards.forEach((c, id) => { if (!keep.has(id)) { c.el.remove(); cards.delete(id); } });
     if (!wait.length) list.append($('p', 'empty', 'Nada esperando por você agora. ✓'));
     n.textContent = wait.length; box.classList.toggle('calm', !wait.length);
-    mrs.hidden = !open.length; mrsSum.textContent = `MRs abertos (${open.length}): pedir ajuste depois do review`;
+    mrs.hidden = !open.length; mrsSum.textContent = `MRs abertos (${open.length}): limpar depois do merge${(allowed.rework || []).includes('mr-open') ? ' ou pedir ajuste' : ''}`;
     tick(box);
   }
   return { render, hide: () => { box.hidden = true; } };

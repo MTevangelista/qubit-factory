@@ -109,6 +109,22 @@ As ações da fase 2 valem para jobs de **qualquer** agente: o painel de cada ag
 `job.json`, a conversa certa para a linha do agilista e uma **chave de registro com o id do agente** (`<agente>:<job>`), porque o mesmo id de
 job (`001-…`) pode existir em repositórios diferentes. A oferta da fase 3 *Colocar na fila* põe cada Sub-Task na fila do **agente dono**.
 
+## Dashboard e escritório no painel
+
+O painel também serve o **dashboard** e o **escritório** da fábrica de cada agente, em `/f/<id-do-agente>/dashboard.html` e
+`/f/<id-do-agente>/office.html` (links embaixo de cada agente na barra lateral). Não é preciso subir o `factory-serve.py` nem o
+`http.server`: um servidor só, uma fila só.
+
+- As páginas vêm dos templates do plugin (`plugins/qubit/templates/`, sempre a versão atual) e os dados, do
+  `factory/jobs/` do repositório do agente (só leitura; só `.json`, `.jsonl`, `.md`, `.log` e `.txt`, sem sair da pasta).
+- No painel **Esperando por você**, **Aprovar** e **Ajustar** entram na **fila do agente**, como os botões da conversa: um job por
+  vez, sem aprovar duas vezes. Um job que começou fora do painel (no terminal) ganha uma tarefa na hora, com a linha do tempo que
+  já existia, e o link **ver no painel** abre a conversa dela.
+- **Limpar** aparece nos jobs em `mr-open`: depois que você faz o merge no remoto, ele roda `plugins/qubit/scripts/factory-cleanup-finish.sh`
+  (sem Claude). O script confere o merge e só então apaga o worktree, a branch local e a remota; grava `status: merged`, o evento
+  `cleanup done` e a saída em `factory/jobs/<id>/cleanup.md`. Se o merge não for confirmado (MR aberto, ou squash merge sem a CLI do
+  host), nada é apagado: aí use `/qubit cleanup <id>` no Claude, que confere o MR pela ferramenta MCP do host.
+
 ## Agilista (fase 2)
 
 Agente que **só mexe no Jira**: não tem acesso a código nem a git. Reage ao `events.jsonl` e ao `job.json`. Mover e comentar são automáticos; criar cards é a fase 3 e **sempre
@@ -299,6 +315,8 @@ cp painel.config.example.json painel.config.json   # o arquivo real é ignorado 
 ```bash
 npm start            # http://127.0.0.1:4777, roda o Claude Code de verdade
 ```
+
+O dashboard e o escritório de cada agente ficam no mesmo endereço, em `/f/<id>/dashboard.html` e `/f/<id>/office.html`.
 
 ### Demonstração (replay), sem job real
 
